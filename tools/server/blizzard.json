@@ -1,16 +1,23 @@
 {
 	"source": "blizzard",
-	"site_title": "Auction House (Blizzard)",
+	"site_title": "Auction House",
 	"history_days": 30,
 	"scan_history_days": 14,
 	"push": false,
 	"wow_path": "",
 	"realm_order": [],
 	"hide_realms": [],
-	"hideable_period": {},
+	"hideable_period": {
+		"from": "2026-11-05",
+		"to": "2026-11-15",
+		"label": "first week"
+	},
 	"deploy_dir": "/var/www/auctionhouse-blizzard",
 	"blizzard": {
-		"region": "eu",
+		"regions": [
+			"eu",
+			"us"
+		],
 		"credentials_file": "/etc/auctionhouse/blizzard.credentials"
 	}
 }

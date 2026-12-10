@@ -28,28 +28,32 @@ TOKEN_URL = "https://oauth.battle.net/token"
 TIME_LEFT = {"SHORT": 11, "MEDIUM": 12, "LONG": 13, "VERY_LONG": 14}
 
 DEFAULTS = {
-	"region": "eu",
+	"regions": ["eu", "us"],
 	"ruleset": 1, # any ruleset lists every house
 	"credentials_file": "",
-	# house id -> [ruleset name, faction]
+	# house id -> [ruleset, faction] (the same IDs in every region)
 	"houses": {
 		"110": ["PvP", "Alliance"], "113": ["PvP", "Horde"], "116": ["PvP", "Blackwater"],
-		"111": ["Normal", "Alliance"], "114": ["Normal", "Horde"], "117": ["Normal", "Blackwater"],
+		"111": ["PvE", "Alliance"], "114": ["PvE", "Horde"], "117": ["PvE", "Blackwater"],
 		"112": ["Hardcore", "Alliance"], "115": ["Hardcore", "Horde"], "118": ["Hardcore", "Blackwater"],
-		"119": ["Roleplay", "Alliance"], "120": ["Roleplay", "Horde"], "121": ["Roleplay", "Blackwater"],
-		"123": ["Roleplay PvP", "Alliance"], "124": ["Roleplay PvP", "Horde"], "125": ["Roleplay PvP", "Blackwater"],
+		"119": ["RP", "Alliance"], "120": ["RP", "Horde"], "121": ["RP", "Blackwater"],
+		"123": ["RP PvP", "Alliance"], "124": ["RP PvP", "Horde"], "125": ["RP PvP", "Blackwater"],
 	},
-	"realm_name": "{ruleset} {faction} (Blizzard)",
+	"realm_name": "{region} {ruleset} {faction}",
 }
+# the order of the site's region, ruleset and faction pickers
+ORDER = {"region": ["EU", "US", "KR", "TW"], "ruleset": ["PvP", "PvE", "RP PvP", "RP", "Hardcore"], "faction": ["Alliance", "Horde", "Blackwater"]}
 
 def settings(cfg):
 	b = dict(DEFAULTS)
 	b.update(cfg.get("blizzard") or {})
+	if (cfg.get("blizzard") or {}).get("region") and "regions" not in (cfg.get("blizzard") or {}):
+		b["regions"] = [b["region"]]
 	return b
 
 class Client:
-	def __init__(self, b):
-		self.region = b["region"].lower()
+	def __init__(self, b, region):
+		self.region = region.lower()
 		self.host = f"https://{self.region}.api.blizzard.com"
 		self.namespace = f"dynamic-forever-{self.region}"
 		self.client_id, self.secret = credentials(b)
@@ -170,8 +174,8 @@ def to_scan(auctions, commodities):
 	return items, rows
 
 def fetch(cfg, state_file):
-	"""Yields (realm name, time, faction, items, auctions) for every house snapshot newer than the last one read.
-	state_file keeps each house's last snapshot time."""
+	"""Yields (realm name, time, faction, items, auctions, {region, ruleset, faction}) for every house snapshot newer
+	than the last one read. state_file keeps each house's last snapshot time ("<region>:<house>")."""
 	b = settings(cfg)
 	seen = {}
 	try:
@@ -179,32 +183,42 @@ def fetch(cfg, state_file):
 			seen = json.load(f)
 	except (OSError, ValueError):
 		pass
-	client = Client(b)
-	paths = house_paths(client, b)
-	for hid, path in sorted(paths.items()):
-		ruleset, faction = (b["houses"].get(hid) or [f"House {hid}", ""])
-		name = b["realm_name"].format(ruleset=ruleset, faction=faction or hid).replace("  ", " ")
-		try:
-			got = auction_lists(client, path, seen.get(hid))
-		except Exception as e:
-			print(f"  house {hid} ({name}): {e}", file=sys.stderr)
-			continue
-		if got is None:
-			continue
-		t, auctions, commodities = got
-		if seen.get(hid) and t <= seen[hid]:
-			continue
-		if not auctions and not commodities:
-			seen[hid] = t
-			continue
-		items, rows = to_scan(auctions, commodities)
-		print(f"  {name}: {len(rows)} auctions of {len(items)} items, snapshot {time.strftime('%Y-%m-%d %H:%M', time.localtime(t))}")
-		yield name, t, faction or hid, items, rows
-		seen[hid] = t
+	def save():
 		os.makedirs(os.path.dirname(state_file), exist_ok=True)
 		with open(state_file + ".tmp", "w", encoding="utf-8") as f:
 			json.dump(seen, f)
 		os.replace(state_file + ".tmp", state_file)
+	for region in b["regions"]:
+		try:
+			client = Client(b, region)
+			paths = house_paths(client, b)
+		except Exception as e:
+			print(f"  {region.upper()}: {e}", file=sys.stderr)
+			continue
+		for hid, path in sorted(paths.items()):
+			key = f"{region.lower()}:{hid}"
+			ruleset, faction = (b["houses"].get(hid) or [f"House {hid}", ""])
+			meta = {"region": region.upper(), "ruleset": ruleset, "faction": faction or hid}
+			name = b["realm_name"].format(**meta).replace("  ", " ")
+			try:
+				got = auction_lists(client, path, seen.get(key))
+			except Exception as e:
+				print(f"  house {hid} ({name}): {e}", file=sys.stderr)
+				continue
+			if got is None:
+				continue
+			t, auctions, commodities = got
+			if seen.get(key) and t <= seen[key]:
+				continue
+			if not auctions and not commodities:
+				seen[key] = t
+				save()
+				continue
+			items, rows = to_scan(auctions, commodities)
+			print(f"  {name}: {len(rows)} auctions of {len(items)} items, snapshot {time.strftime('%Y-%m-%d %H:%M', time.localtime(t))}")
+			yield name, t, faction or hid, items, rows, meta
+			seen[key] = t
+			save()
 
 def main():
 	ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -214,12 +228,13 @@ def main():
 	with open(args.config, encoding="utf-8") as f:
 		cfg = json.load(f)
 	b = settings(cfg)
-	client = Client(b)
-	for hid, path in sorted(house_paths(client, b).items()):
-		house, t = client.get(path)
-		got = auction_lists(client, path, None)
-		n = (len(got[1]), len(got[2])) if got else (0, 0)
-		print(f"{hid}: {house.get('name')!r} -> {b['houses'].get(hid)}, {n[0]} auctions, {n[1]} commodities, {time.strftime('%Y-%m-%d %H:%M', time.localtime(t))}")
+	for region in b["regions"]:
+		client = Client(b, region)
+		for hid, path in sorted(house_paths(client, b).items()):
+			house, t = client.get(path)
+			got = auction_lists(client, path, None)
+			n = (len(got[1]), len(got[2])) if got else (0, 0)
+			print(f"{region.upper()} {hid}: {house.get('name')!r} -> {b['houses'].get(hid)}, {n[0]} auctions, {n[1]} commodities, {time.strftime('%Y-%m-%d %H:%M', time.localtime(t))}")
 
 if __name__ == "__main__":
 	main()

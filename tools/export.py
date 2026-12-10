@@ -829,11 +829,12 @@ def export(cfg, fetch=True):
 
 	if blizz:
 		# One house (realm) in memory at a time: hourly snapshots of 15 houses do not fit at once on a small server
-		for name, t, faction, scan_items, auctions in blizzard.fetch(cfg, os.path.join(STATE, "blizzard.json")):
+		for name, t, faction, scan_items, auctions, meta in blizzard.fetch(cfg, os.path.join(STATE, "blizzard.json")):
 			name = aliases.get(name, name)
 			if name in hidden:
 				continue
 			r = Realm(name)
+			r.daily["meta"] = meta # region, ruleset and faction, for the site's pickers
 			if r.merge_scan(t, True, faction, scan_items):
 				new_scans += 1
 			if r.store.add_list(t, faction, auctions, r.price_check(tcfg)):
@@ -935,9 +936,19 @@ def export(cfg, fetch=True):
 		copy_tree(ARCHIVE, os.path.join(backup, "archive"))
 
 	buckets = read_disenchant_buckets(cfg)
-	summaries = [build_realm(Realm(r.name) if blizz else r, items, buckets, auctionator_scan, troll_settings(cfg), hide_period(cfg)) for r in realms.values()]
+	def summary(r):
+		if blizz:
+			r = Realm(r.name)
+		s = build_realm(r, items, buckets, auctionator_scan, troll_settings(cfg), hide_period(cfg))
+		if r.daily.get("meta"):
+			s["meta"] = r.daily["meta"]
+		return s
+	summaries = [summary(r) for r in realms.values()]
 	order = [n.lower() for n in cfg.get("realm_order") or []]
-	summaries.sort(key=lambda r: (order.index(r["name"].lower()) if r["name"].lower() in order else len(order), r["name"]))
+	def picker_rank(s):
+		m = s.get("meta") or {}
+		return [blizzard.ORDER[k].index(m[k]) if m.get(k) in blizzard.ORDER[k] else 99 for k in ("region", "ruleset", "faction")]
+	summaries.sort(key=lambda r: (order.index(r["name"].lower()) if r["name"].lower() in order else len(order), picker_rank(r), r["name"]))
 	for h in hidden:
 		if os.path.isdir(os.path.join(ARCHIVE, slug(h))):
 			shutil.rmtree(os.path.join(ARCHIVE, slug(h)))
@@ -1003,6 +1014,7 @@ def export(cfg, fetch=True):
 	save_json(os.path.join(DATA, "realms.json"), {
 		"title": cfg.get("site_title") or "Auction House",
 		"generated": int(time.time()), "day0": int(SCAN_DAY_0), "shards": SHARDS, "realms": summaries,
+		**({"order": blizzard.ORDER} if any(s.get("meta") for s in summaries) else {}),
 	})
 	print(f"exported {', '.join(f'{r['name']} ({r['items']} items, {r['scans']} scans)' for r in summaries)} in {time.time() - t0:.1f}s")
 	return True

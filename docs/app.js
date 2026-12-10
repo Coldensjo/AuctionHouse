@@ -239,6 +239,7 @@ async function route() {
 	const token = ++routeToken;
 	S.realm = realm;
 	$("#realm").value = realm.slug;
+	S.fillPick?.();
 	const counts = hiding() ? realm.hide : realm;
 	$("#scan-info").innerHTML = `Last scan <b>${timeAgo(realm.lastScan)}</b><br>${counts.items.toLocaleString()} items &middot; ${counts.days} days${counts.scans ? ` &middot; ${counts.scans} scans` : ""} of history`;
 	const hp = $("#hide-period");
@@ -1641,6 +1642,34 @@ function quickSearch() {
 		S.realm = S.meta.realms.find(r => r.slug === e.target.value);
 		location.hash = href(view, arg);
 	};
+	// Realms with a region, ruleset and faction (the Blizzard site): one picker for each instead of a realm list
+	if (S.meta.realms.every(r => r.meta)) {
+		const keys = ["region", "ruleset", "faction"];
+		const rank = (k, v) => { const i = (S.meta.order?.[k] || []).indexOf(v); return i < 0 ? 99 : i; };
+		$("#realm-one").hidden = true;
+		$("#realm-pick").hidden = false;
+		S.fillPick = () => {
+			const cur = S.realm.meta;
+			keys.forEach((k, i) => {
+				const vals = [...new Set(S.meta.realms.filter(r => keys.slice(0, i).every(p => r.meta[p] === cur[p])).map(r => r.meta[k]))]
+					.sort((a, b) => rank(k, a) - rank(k, b) || a.localeCompare(b));
+				const sel = $(`#pick-${k}`);
+				sel.innerHTML = vals.map(v => `<option>${esc(v)}</option>`).join("");
+				sel.value = cur[k];
+			});
+		};
+		keys.forEach((k, i) => {
+			$(`#pick-${k}`).onchange = e => {
+				const want = { ...S.realm.meta, [k]: e.target.value };
+				const fits = S.meta.realms.filter(r => keys.slice(0, i + 1).every(p => r.meta[p] === want[p]));
+				// keep the other picks where that house exists
+				const r = fits.find(r => keys.every(p => r.meta[p] === want[p])) || fits.find(r => r.meta.faction === want.faction) || fits[0];
+				const { view, arg } = parseHash();
+				S.realm = r;
+				location.hash = href(view, arg);
+			};
+		});
+	}
 	$("#hide-period input").onchange = e => {
 		S.hidePeriod = e.target.checked;
 		try { localStorage.setItem("hidePeriod", S.hidePeriod ? "1" : "0"); } catch { }

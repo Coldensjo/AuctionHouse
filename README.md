@@ -83,7 +83,7 @@ Hover any item for its in-game tooltip with auction, average, disenchant and ven
 ## Blizzard API site (on the web server)
 
 The server also builds a second site, `ah.patella.dev/blizzard/`, from Blizzard's own WoW: Forever auction house
-snapshots: every house of the region (Alliance, Horde and Blackwater per ruleset), about once an hour, without the game.
+snapshots: every EU and US house (Alliance, Horde and Blackwater per ruleset, picked on the site by region, ruleset and faction), about once an hour, without the game.
 `tools/blizzard.py` reads the API and turns each snapshot into a full scan, and `tools/export.py` builds the site from
 them when its config says `"source": "blizzard"`. The snapshots carry no seller names. Blizzard's API terms ask for no
 more than 30 days of their data, so `history_days` is 30 there (daily history and sales too).

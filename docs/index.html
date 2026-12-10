@@ -19,9 +19,14 @@
 			<input id="quick" type="search" placeholder="Search items..." autocomplete="off" spellcheck="false">
 			<div id="quick-results" class="menu" hidden></div>
 		</div>
-		<label class="realm">Realm
+		<label class="realm" id="realm-one">Realm
 			<select id="realm"></select>
 		</label>
+		<span class="realm-pick" id="realm-pick" hidden>
+			<label class="realm">Region <select id="pick-region"></select></label>
+			<label class="realm">Ruleset <select id="pick-ruleset"></select></label>
+			<label class="realm">Faction <select id="pick-faction"></select></label>
+		</span>
 		<label id="hide-period" class="hide-period" hidden><input type="checkbox"> <span></span></label>
 		<div id="scan-info" class="scan-info"></div>
 	</header>

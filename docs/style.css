@@ -62,6 +62,8 @@ h3 { font-size: 16px; margin-bottom: 8px; }
 .quick { position: relative; flex: 1 1 260px; max-width: 420px; }
 .quick input { width: 100%; }
 .realm { display: flex; align-items: center; gap: 8px; color: var(--gold); }
+.realm[hidden], .realm-pick[hidden] { display: none; }
+.realm-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .hide-period { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; user-select: none; }
 .hide-period:has(input:checked) { color: var(--gold); }
 .hide-period[hidden] { display: none; }
