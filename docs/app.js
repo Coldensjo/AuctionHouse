@@ -68,7 +68,8 @@ async function loadRealm(slug) {
 }
 
 // Crafted For: what the reagents of an item's cheapest recipe cost per item made (items.json "recipes"), each at its
-// lowest price now: on the auction house or from a vendor ("reagentVendor"). None when a reagent has no price.
+// lowest price now: from a vendor ("reagentVendor") when one sells it for less than the auction house, so a pricey
+// listing of something a vendor sells never counts. None when a reagent has no price.
 // Profit: the item's price minus that.
 function craftCosts(list, byId) {
 	const R = S.items.recipes || {}, V = S.items.reagentVendor || {};

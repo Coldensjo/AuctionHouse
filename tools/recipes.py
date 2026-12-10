@@ -63,12 +63,9 @@ def recipes_of(item_id):
 	return out
 
 VENDOR_SOURCE = 5 # Wowhead's "source" code for "sold by a vendor"
-# Only items vendors are the source of count (threads, dyes, vials, flux, spices): herbs, leather, potions and the like
-# that a few vendors also sell are limited stock or special vendors (Black Lotus for 40s), so the auction house prices them.
-VENDOR_ONLY = {5, 16} # 16: contained in another item (a bag of them)
 
 def vendor_price(item_id):
-	"""What a vendor charges for the item (copper; Wowhead's buy price when only vendors sell it), None when not,
+	"""What a vendor charges for the item (copper; Wowhead's buy price when a vendor sells it), None when none does,
 	False when Wowhead could not be read."""
 	xml = cached("xml", f"{item_id}.xml", f"https://www.wowhead.com/forever/item={item_id}&xml")
 	if xml is None:
@@ -80,7 +77,7 @@ def vendor_price(item_id):
 		buy = json.loads("{" + eq.group(1) + "}").get("buyprice") if eq else None
 	except ValueError:
 		return None
-	return buy if VENDOR_SOURCE in source and set(source) <= VENDOR_ONLY and isinstance(buy, int) and buy > 0 else None
+	return buy if VENDOR_SOURCE in source and isinstance(buy, int) and buy > 0 else None
 
 def main():
 	ids = crafted_ids(sys.argv[1] if len(sys.argv) > 1 else None)
