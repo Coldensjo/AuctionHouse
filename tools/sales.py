@@ -146,6 +146,83 @@ def estimate(A, B, dt, ok_price):
 			s[2] += w
 	return items, sellers, len(new)
 
+def has_ids(lst):
+	"""True for an auction list from Blizzard's API with auction IDs (the 8th field)."""
+	return bool(lst) and len(lst[0]) > 7 and bool(lst[0][7])
+
+def estimate_ids(A, B, dt, ok_price):
+	"""Estimated sales between two Blizzard snapshots, whose auctions carry IDs but no sellers. Same result as estimate().
+	* An auction still there with a smaller quantity: the difference was bought (a partial buy of a stack).
+	* A gone auction counts as bought only when no cheaper auction of the same item (and suffix) stayed up the whole
+	  time (buyers take the cheapest), and no new auction of the same item and stack size came up at the same or a
+	  lower price (cancelled and listed again: without sellers, an undercut looks like that).
+	* What could have expired in between counts as bought by how likely that is: r, the share of the auctions that
+	  could not have expired which were bought, against q, the chance it expired (Bayes).
+	* Gone with a bid: bought out, or won by the bidder when it expired."""
+	unit = lambda a: -(-a[2] // max(1, a[1])) if a[2] else 0
+	key = lambda a: (a[0], a[6])
+	a_by = {a[7]: a for a in A if ok_price(a[0], (a[2] or a[5]) / max(1, a[1]))}
+	b_by = {b[7]: b for b in B if ok_price(b[0], (b[2] or b[5]) / max(1, b[1]))}
+	cheapest = {} # cheapest unit price per item+suffix of the auctions in both snapshots
+	for i, a in a_by.items():
+		if i in b_by and unit(a):
+			k = key(a)
+			cheapest[k] = min(cheapest.get(k, unit(a)), unit(a))
+	news = defaultdict(list)
+	n_new = 0
+	for i, b in b_by.items():
+		if i not in a_by:
+			n_new += 1
+			if unit(b):
+				news[(key(b), b[1])].append(unit(b))
+	for v in news.values():
+		v.sort()
+	items = {}
+	def rec_of(item_id):
+		return items.setdefault(item_id, [0.0, 0.0, 0.0, 0])
+	expired = lambda a: 1 - still_running(a[4], dt)
+	candidates = []
+	for i, a in sorted(a_by.items(), key=lambda x: unit(x[1])):
+		b = b_by.get(i)
+		if b is not None:
+			if b[1] < a[1] and unit(a): # partial buy
+				rec = rec_of(a[0])
+				share = (a[1] - b[1]) / a[1]
+				rec[0] += a[1] - b[1]
+				rec[1] += (a[1] - b[1]) * unit(a)
+				rec[2] += share
+				rec[3] += share
+			continue
+		rec = rec_of(a[0])
+		rec[3] += 1
+		if a[5]:
+			q = expired(a)
+			w = 1.0 if a[2] else q
+			value = (1 - q) * a[2] + q * a[5] if a[2] else q * a[5]
+			rec[0] += w * a[1]
+			rec[1] += value
+			rec[2] += w
+			continue
+		if not unit(a) or unit(a) > cheapest.get(key(a), unit(a)):
+			continue
+		relist = news.get((key(a), a[1]))
+		if relist and relist[0] <= unit(a):
+			relist.pop(0)
+			continue
+		candidates.append(a)
+	could_run = sum(1 for a in a_by.values() if unit(a) and not a[5] and expired(a) == 0 and unit(a) <= cheapest.get(key(a), unit(a)))
+	r = sum(1 for a in candidates if expired(a) == 0) / could_run if could_run else 0
+	for a in candidates:
+		q = expired(a)
+		w = 1.0 if q == 0 else (1 - q) * r / (q + (1 - q) * r) if r else 0.0
+		if w <= 0:
+			continue
+		rec = rec_of(a[0])
+		rec[0] += w * a[1]
+		rec[1] += w * a[2]
+		rec[2] += w
+	return items, {}, n_new
+
 def add(acc, vals):
 	for i, v in enumerate(vals):
 		acc[i] = round(acc[i] + v, 2)
@@ -239,7 +316,10 @@ class Store:
 				key = f"{t0}-{t1}"
 				if key in pairs or t1 - t0 > MAX_GAP:
 					continue
-				items, sellers, new = estimate(self.load_json(p0, []), self.load_json(p1, []), t1 - t0, ok_price)
+				A, B = self.load_json(p0, []), self.load_json(p1, [])
+				if has_ids(A) != has_ids(B): # a Blizzard list from before auction IDs were kept: not compared
+					continue
+				items, sellers, new = (estimate_ids if has_ids(A) else estimate)(A, B, t1 - t0, ok_price)
 				day = str(self.scan_day(t1))
 				days = self.sales["days"].setdefault(day, {})
 				tot = [0.0, 0.0, 0.0, 0]

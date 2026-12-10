@@ -26,7 +26,10 @@ def main():
 		old = {d: v for d, v in e["d"].items() if int(d) < start}
 		if not old:
 			continue
-		dst = r.items.setdefault(item_id, {"m": e["m"], "md": e["md"], "d": {}})
+		# an item the house has not listed yet: its latest price is the last imported day's (the source's own
+		# latest listing can be newer than `start`, and that day is not imported)
+		last = max(old, key=int)
+		dst = r.items.setdefault(item_id, {"m": old[last][0], "md": int(last), "d": {}})
 		for d, v in old.items():
 			if d not in dst["d"]:
 				dst["d"][d] = v

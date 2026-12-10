@@ -156,22 +156,23 @@ def summarize(entries):
 
 def to_scan(auctions, commodities):
 	"""The addon's scan form plus the random enchantments: ({itemID: [lowest unit price, quantity, auctions, median]},
-	[[itemID, count, buyout, seller, timeLeft, bid, suffix]], {"itemID:suffix": [lowest, quantity, auctions, median]}).
-	A random-enchant item ("of the Eagle") carries its suffix as its one bonus ID; 0 for every other item."""
+	[[itemID, count, buyout, seller, timeLeft, bid, suffix, auction ID]], {"itemID:suffix": [lowest, quantity, auctions, median]}).
+	A random-enchant item ("of the Eagle") carries its suffix as its one bonus ID; 0 for every other item. The auction ID
+	lets sales.py follow each auction from one snapshot to the next."""
 	rows = []
 	for a in auctions:
 		item = (a.get("item") or {}).get("id")
 		count = int(a.get("quantity") or 1)
 		bonus = (a.get("item") or {}).get("bonus_lists") or [0]
 		if item:
-			rows.append([int(item), count, int(a.get("buyout") or 0), "", TIME_LEFT.get(a.get("time_left"), 0), int(a.get("bid") or 0), int(bonus[0])])
+			rows.append([int(item), count, int(a.get("buyout") or 0), "", TIME_LEFT.get(a.get("time_left"), 0), int(a.get("bid") or 0), int(bonus[0]), int(a.get("id") or 0)])
 	for a in commodities:
 		item = (a.get("item") or {}).get("id")
 		count = int(a.get("quantity") or 1)
 		if item:
-			rows.append([int(item), count, int(a.get("unit_price") or 0) * count, "", TIME_LEFT.get(a.get("time_left"), 0), 0, 0])
+			rows.append([int(item), count, int(a.get("unit_price") or 0) * count, "", TIME_LEFT.get(a.get("time_left"), 0), 0, 0, int(a.get("id") or 0)])
 	by_item, by_suffix = {}, {}
-	for item, count, buyout, _, _, _, bonus in rows:
+	for item, count, buyout, _, _, _, bonus, _ in rows:
 		if buyout > 0 and count > 0:
 			unit = (-(-buyout // count), count)
 			by_item.setdefault(item, []).append(unit)
