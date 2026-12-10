@@ -142,39 +142,47 @@ def auction_lists(client, path, since):
 			commodities = None
 	return t, auctions or [], commodities or []
 
+def summarize(entries):
+	"""[lowest unit price, quantity, auctions, median unit price] of [(unit price, count)]."""
+	entries.sort()
+	qty = sum(c for _, c in entries)
+	median, seen = entries[0][0], 0
+	for price, c in entries:
+		seen += c
+		if seen * 2 >= qty:
+			median = price
+			break
+	return [entries[0][0], qty, len(entries), median]
+
 def to_scan(auctions, commodities):
-	"""The addon's scan form: ({itemID: [lowest unit price, quantity, auctions, median unit price]},
-	[[itemID, count, buyout, seller, timeLeft, bid]])."""
+	"""The addon's scan form plus the random enchantments: ({itemID: [lowest unit price, quantity, auctions, median]},
+	[[itemID, count, buyout, seller, timeLeft, bid, suffix]], {"itemID:suffix": [lowest, quantity, auctions, median]}).
+	A random-enchant item ("of the Eagle") carries its suffix as its one bonus ID; 0 for every other item."""
 	rows = []
 	for a in auctions:
 		item = (a.get("item") or {}).get("id")
 		count = int(a.get("quantity") or 1)
+		bonus = (a.get("item") or {}).get("bonus_lists") or [0]
 		if item:
-			rows.append([int(item), count, int(a.get("buyout") or 0), "", TIME_LEFT.get(a.get("time_left"), 0), int(a.get("bid") or 0)])
+			rows.append([int(item), count, int(a.get("buyout") or 0), "", TIME_LEFT.get(a.get("time_left"), 0), int(a.get("bid") or 0), int(bonus[0])])
 	for a in commodities:
 		item = (a.get("item") or {}).get("id")
 		count = int(a.get("quantity") or 1)
 		if item:
-			rows.append([int(item), count, int(a.get("unit_price") or 0) * count, "", TIME_LEFT.get(a.get("time_left"), 0), 0])
-	by_item = {}
-	for item, count, buyout, _, _, _ in rows:
+			rows.append([int(item), count, int(a.get("unit_price") or 0) * count, "", TIME_LEFT.get(a.get("time_left"), 0), 0, 0])
+	by_item, by_suffix = {}, {}
+	for item, count, buyout, _, _, _, bonus in rows:
 		if buyout > 0 and count > 0:
-			by_item.setdefault(item, []).append((-(-buyout // count), count))
-	items = {}
-	for item, entries in by_item.items():
-		entries.sort()
-		qty = sum(c for _, c in entries)
-		median, seen = entries[0][0], 0
-		for price, c in entries:
-			seen += c
-			if seen * 2 >= qty:
-				median = price
-				break
-		items[str(item)] = [entries[0][0], qty, len(entries), median]
-	return items, rows
+			unit = (-(-buyout // count), count)
+			by_item.setdefault(item, []).append(unit)
+			if bonus:
+				by_suffix.setdefault(f"{item}:{bonus}", []).append(unit)
+	items = {str(i): summarize(e) for i, e in by_item.items()}
+	suffixes = {k: summarize(e) for k, e in by_suffix.items()}
+	return items, rows, suffixes
 
 def fetch(cfg, state_file):
-	"""Yields (realm name, time, faction, items, auctions, {region, ruleset, faction}) for every house snapshot newer
+	"""Yields (realm name, time, faction, items, auctions, {region, ruleset, faction}, suffixes) for every house snapshot newer
 	than the last one read. state_file keeps each house's last snapshot time ("<region>:<house>")."""
 	b = settings(cfg)
 	seen = {}
@@ -214,9 +222,9 @@ def fetch(cfg, state_file):
 				seen[key] = t
 				save()
 				continue
-			items, rows = to_scan(auctions, commodities)
+			items, rows, suffixes = to_scan(auctions, commodities)
 			print(f"  {name}: {len(rows)} auctions of {len(items)} items, snapshot {time.strftime('%Y-%m-%d %H:%M', time.localtime(t))}")
-			yield name, t, faction or hid, items, rows, meta
+			yield name, t, faction or hid, items, rows, meta, suffixes
 			seen[key] = t
 			save()
 

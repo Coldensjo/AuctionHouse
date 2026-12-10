@@ -127,6 +127,7 @@ async function itemHistory(id) {
 	return {
 		...h, d: h.d.filter(byDay), s: (h.s || []).filter(byTime), sl: h.sl && h.sl.filter(byDay),
 		x: h.x && h.x.filter(r => (r[0] > 1e6 ? byTime(r) : byDay(r))), // a joke price is a scan time or a day
+		sx: h.sx && Object.fromEntries(Object.entries(h.sx).map(([b, v]) => [b, { ...v, d: (v.d || []).filter(byDay) }])),
 	};
 }
 async function tooltipHtml(id) {
@@ -746,7 +747,8 @@ async function itemView(el, params, arg, token) {
 	const id = +arg;
 	const D = S.data[S.realm.slug];
 	const it = D.byId.get(id) || { id, ...itemMeta(id), missing: true };
-	const [hist, tt] = await Promise.all([itemHistory(id), tooltipHtml(id), load("de", async () => (S.de = await getJSON("disenchant.json"))), loadPosting(), loadVendors()]);
+	const [hist, tt] = await Promise.all([itemHistory(id), tooltipHtml(id), load("de", async () => (S.de = await getJSON("disenchant.json"))), loadPosting(), loadVendors(),
+		load("sfx", async () => (S.sfx = await getJSON("suffixes.json").catch(() => ({}))))]);
 	if (token !== routeToken) return;
 	const posts = (S.posting[id] || []).slice().reverse();
 	const soldBy = S.vendors[id] || [];
@@ -773,6 +775,11 @@ async function itemView(el, params, arg, token) {
 	const sales = (hist.sl || []).map(([d, units, value, bought, gone]) => ({ d, units, value, bought, gone }));
 	const auctions = hist.a || [];
 	const named = auctions.some(a => a[0]);
+	// random enchantments ("of the Eagle"): per suffix the current prices and the daily lows [day, low, high, available]
+	const sxName = b => S.sfx?.[b] || `Bonus ${b}`;
+	const sxAvg = (d, n) => { const w = d.filter(r => r[0] > D.today - n); return w.length ? w.reduce((a, r) => a + r[1], 0) / w.length : null; };
+	const suffixes = Object.entries(hist.sx || {}).map(([b, v]) => ({ b, name: sxName(b) + (v.st ? ` (${v.st})` : ""), c: v.c, d: v.d || [], a7: sxAvg(v.d || [], 7), a30: sxAvg(v.d || [], 30) }))
+		.sort((x, y) => (y.c?.[1] || 0) - (x.c?.[1] || 0) || x.name.localeCompare(y.name));
 	const sv = hist.sv; // seller scan: [time, [[qty, unit, [sellers], number of sellers]]]
 
 	el.innerHTML = `
@@ -836,6 +843,12 @@ async function itemView(el, params, arg, token) {
 					<div class="chart" id="chart"></div>
 					<div class="legend" id="legend"></div>
 				</div>
+				${suffixes.length ? `<div class="box"><h3>Random Enchantments</h3>
+					<div class="tbl-wrap"><table class="list"><thead><tr><th class="nosort">Suffix</th><th class="r nosort">Lowest</th><th class="r nosort ph-hide">Median</th><th class="r nosort">Listed</th><th class="r nosort">7d Avg</th><th class="r nosort ph-hide">30d Avg</th></tr></thead><tbody>
+					${suffixes.map(x => `<tr class="sx-row"><td><a href="https://www.wowhead.com/forever/item=${id}?bonus=${encodeURIComponent(x.b)}" target="_blank" rel="noopener" class="q${it.q}">${esc(x.name)}</a></td><td class="r">${x.c ? money(x.c[0]) : `<span class="muted">-</span>`}</td><td class="r ph-hide">${x.c ? money(x.c[3]) : `<span class="muted">-</span>`}</td><td class="r">${x.c ? num(x.c[1]) : 0}</td><td class="r">${money(x.a7)}</td><td class="r ph-hide">${money(x.a30)}</td></tr>`).join("")}
+					</tbody></table></div>
+					${suffixes.some(x => x.d.length) ? `<div class="chart short" id="sx-chart" style="margin-top:10px"></div><div class="legend" id="sx-legend"></div>` : ""}
+					<p class="note">Each suffix priced on its own: lowest buyout now, and the average of its daily lowest price. Listed is how many are on the auction house now. The chart shows the daily lowest price of the ${Math.min(6, suffixes.length)} most listed suffixes.</p></div>` : ""}
 				${sales.length ? `<div class="box"><h3>Estimated Sales</h3>
 					<div class="kv" style="margin-bottom:10px">
 						<span>Sold, last 7 days</span><span>${num(it.sold7)} <span class="muted">for</span> ${money(it.sv7)}</span>
@@ -913,6 +926,18 @@ async function itemView(el, params, arg, token) {
 	}
 	rangeEl.onclick = e => { const b = e.target.closest("[data-r]"); if (b) draw(b.dataset.r); };
 	draw(scans.length >= 2 ? "scans" : all.length > 30 ? "30" : "0");
+
+	if ($("#sx-chart", el)) {
+		const COLORS = ["#ffd100", "#69ccf0", "#1eff00", "#a335ee", "#ff8000", "#ff4a3a"];
+		const top = suffixes.filter(x => x.d.length).slice(0, 6);
+		const days = [...new Set(top.flatMap(x => x.d.map(r => r[0])))].sort((a, b) => a - b);
+		chart($("#sx-chart", el), {
+			x: days,
+			series: top.map((x, i) => { const m = new Map(x.d.map(r => [r[0], r[1]])); return { type: "line", values: days.map(d => m.get(d) ?? null), color: COLORS[i], width: 2, dots: true, name: x.name, fmt: moneyText }; }),
+			yFmt: moneyText,
+		});
+		$("#sx-legend", el).innerHTML = legend(top.map((x, i) => [COLORS[i], esc(x.name)]));
+	}
 
 	if ($("#sales", el)) {
 		chart($("#sales", el), {
@@ -1000,6 +1025,31 @@ async function market(el, params, arg, token) {
 	const change = (a, b) => (b ? pct((a / b - 1) * 100) + ` <span class="muted">vs previous ${by}</span>` : "");
 	const link = p => href("market", null, new URLSearchParams(Object.entries({ by, ...p }).filter(([, v]) => v != null)));
 
+	// Time of day: every scan's listings and price index, and the sales between scans at most 3 hours apart, by local hour
+	const tod = (() => {
+		if (scans.length < 12) return null;
+		const acc = Array.from({ length: 24 }, () => ({ l: 0, i: 0, ni: 0, n: 0, u: 0, h: 0 }));
+		for (const p of scans) {
+			const a = acc[new Date(p.key * 1000).getHours()];
+			a.l += p.listings; a.n++;
+			if (p.index != null) { a.i += p.index; a.ni++; }
+		}
+		let sold = 0;
+		for (const [t, t0, units] of M.salesScans || []) {
+			const dt = (t - t0) / 3600;
+			if (dt <= 0 || dt > 3) continue;
+			const a = acc[new Date((t + t0) / 2 * 1000).getHours()];
+			a.u += units; a.h += dt; sold++;
+		}
+		if (acc.filter(a => a.n).length < 6) return null;
+		return {
+			n: scans.length, sold: sold >= 12,
+			listings: acc.map(a => (a.n ? a.l / a.n : null)),
+			index: acc.map(a => (a.ni ? a.i / a.ni : null)),
+			perHour: acc.map(a => (a.h ? a.u / a.h : null)),
+		};
+	})();
+
 	const clsRows = Object.entries(lastDay.classes || {}).map(([c, [qty, val]]) => ({ c: +c, qty, val })).sort((a, b) => b.val - a.val);
 	const totalVal = clsRows.reduce((s, r) => s + r.val, 0) || 1;
 
@@ -1029,6 +1079,13 @@ async function market(el, params, arg, token) {
 			${hasSales ? `<div class="box"><h3>Estimated Sales Value</h3><div class="chart short" id="c-sales"></div><p class="note">${perScan ? "Bought between each scan and the one before it." : "Bought per day."} ${SALES_NOTE}</p></div>
 			<div class="box"><h3>Estimated Items Sold</h3><div class="chart short" id="c-sold"></div><p class="note">Bars: items sold. Line: share of auctions that left the auction house by being bought (sell-through).</p></div>` : ""}
 		</div>
+		${tod ? `<div class="box" style="margin-bottom:14px"><h3>Time of Day</h3>
+			<div class="grid3">
+				<div><div class="lbl gold">Listings</div><div class="chart short" id="t-listings"></div></div>
+				<div><div class="lbl gold">Price Index</div><div class="chart short" id="t-index"></div></div>
+				${tod.sold ? `<div><div class="lbl gold">Items Sold per Hour</div><div class="chart short" id="t-sold"></div></div>` : ""}
+			</div>
+			<p class="note">Averages for each hour of the day (your local time) over ${num(tod.n)} scans. Price index: 100 = normal, lower is a cheaper hour to buy, higher a better hour to sell.${tod.sold ? " Items sold: estimated from the snapshots an hour apart, by the hour they sold in." : ""}</p></div>` : ""}
 		<div class="box" style="margin-bottom:14px"><h3>What Changed</h3><div id="compare"></div></div>
 		<div class="box" style="margin-bottom:14px"><h3>${perScan ? "Scans" : "Days"}</h3><div id="history"></div><p class="note">Click a row to see what changed since the ${by} before it.</p></div>`}
 		<div class="box" style="margin-bottom:14px"><h3>Categories (today)</h3><table class="list"><thead><tr><th class="nosort">Category</th><th class="r nosort">Listings</th><th class="r nosort">Value</th><th class="nosort">Share</th></tr></thead><tbody>
@@ -1061,6 +1118,14 @@ async function market(el, params, arg, token) {
 				{ type: "bar", values: pts.map(p => saleOf(p)?.units ?? null), color: "rgba(30,255,0,.45)", name: "Items sold", fmt: v => (v == null ? "-" : Math.round(v).toLocaleString()) },
 				{ type: "line", values: pts.map(p => { const x = saleOf(p); return x && x.gone ? x.bought / x.gone * 100 : null; }), color: "#69ccf0", width: 2, dots: true, axis: "right", name: "Sell-through", fmt: v => (v == null ? "-" : v.toFixed(0) + "%") },
 			], yFmt: v => Math.round(v).toLocaleString(), y2Fmt: v => v.toFixed(0) + "%" });
+		}
+
+		if (tod) {
+			const hrs = { labels: Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, "0")}:00`), x: Array.from({ length: 24 }, (_, h) => h), labelWidth: 40 };
+			const n0 = v => (v == null ? "-" : Math.round(v).toLocaleString());
+			chart($("#t-listings", el), { ...hrs, series: [{ type: "bar", values: tod.listings, color: "rgba(163,53,238,.6)", name: "Listings", fmt: n0 }], yFmt: n0 });
+			chart($("#t-index", el), { ...hrs, series: [{ type: "line", values: tod.index, color: "#69ccf0", width: 2, dots: true, name: "Price index", fmt: v => v?.toFixed(1) ?? "-" }], yFmt: v => v.toFixed(1) });
+			if (tod.sold) chart($("#t-sold", el), { ...hrs, series: [{ type: "bar", values: tod.perHour, color: "rgba(30,255,0,.5)", name: "Sold per hour", fmt: n0 }], yFmt: n0 });
 		}
 
 		// history: newest first; a row opens the comparison with the point before it

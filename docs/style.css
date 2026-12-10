@@ -286,7 +286,8 @@ h1 button.copy svg { width: 16px; height: 16px; }
 .legend i { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 5px; }
 .legend i.bar { height: 10px; }
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
-.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.lbl.gold { color: var(--gold); font-size: 13px; margin-bottom: 4px; }
 .grid2.de-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .bar-cell { position: relative; min-width: 120px; }
 .bar-cell .b { position: absolute; left: 0; top: 4px; bottom: 4px; background: linear-gradient(90deg, rgba(255, 209, 0, .35), rgba(255, 209, 0, .1)); border-radius: 2px; }
@@ -400,5 +401,6 @@ h1 button.copy svg { width: 16px; height: 16px; }
 	.kv { font-size: 13px; }
 	.toolbar { gap: 8px 12px; }
 	.crate-grid { grid-template-columns: minmax(0, 1fr); }
+	.ph-hide { display: none; }
 	.loading { padding: 40px 10px; }
 }

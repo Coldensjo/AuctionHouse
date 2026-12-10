@@ -440,3 +440,48 @@ def update_icons(items, icon_dir):
 	with ThreadPoolExecutor(8) as ex:
 		list(ex.map(one, todo))
 	return len(todo)
+
+def suffix_names(examples, names):
+	"""Fills names {bonusID: "of the Eagle"} for random-enchant bonus IDs, from Wowhead's tooltip of one item with that
+	bonus (examples {bonusID: itemID}): the tooltip's name minus the item's own name. Returns True when names changed."""
+	changed = False
+	for bonus, item_id in sorted(examples.items()):
+		if str(bonus) in names:
+			continue
+		try:
+			text = _cached("sfx", f"{item_id}-{bonus}", f"https://nether.wowhead.com/forever/tooltip/item/{item_id}?bonus={bonus}")
+			d = json.loads(text) if text else {}
+		except Exception as e:
+			print(f"  suffix {bonus}: {e}", file=sys.stderr)
+			continue
+		full = re.search(r"<b[^>]*>(.*?)</b>", d.get("tooltip") or "", re.S)
+		full = html.unescape(re.sub(r"<[^>]+>", "", full.group(1))).strip() if full else ""
+		base = (d.get("name") or "").strip()
+		if full and base and full.startswith(base) and full != base:
+			names[str(bonus)] = full[len(base):].strip()
+			changed = True
+	return changed
+
+STAT_SHORT = {"Strength": "Str", "Agility": "Agi", "Stamina": "Sta", "Intellect": "Int", "Spirit": "Spi", "Armor": "Armor",
+	"Fire Resistance": "Fire Res", "Frost Resistance": "Frost Res", "Shadow Resistance": "Shadow Res",
+	"Nature Resistance": "Nature Res", "Arcane Resistance": "Arcane Res", "Defense": "Def"}
+
+def suffix_stats(item_id, bonus):
+	"""What a random enchantment gives on this item, short ("+5 Int, +5 Spi, +12 Healing"), from Wowhead's tooltip."""
+	try:
+		text = _cached("sfx", f"{item_id}-{bonus}", f"https://nether.wowhead.com/forever/tooltip/item/{item_id}?bonus={bonus}")
+		tt = (json.loads(text) if text else {}).get("tooltip") or ""
+	except Exception:
+		return ""
+	t = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", tt)))
+	out = [f"+{n} {STAT_SHORT[s]}" for n, s in re.findall(r"\+\s*(\d+) (" + "|".join(STAT_SHORT) + r")\b", t)]
+	for pat, fmt in ((r"Increases healing done by up to (\d+)", "+{} Healing"),
+			(r"damage and healing done by magical spells and effects by up to (\d+)", "+{} Spell Power"),
+			(r"Increases damage done by (\w+) spells and effects by up to (\d+)", "+{1} {0} Dmg"),
+			(r"\+\s*(\d+) Attack Power", "+{} AP"), (r"\+\s*(\d+) ranged Attack Power", "+{} RAP"),
+			(r"Restores \+?\s*(\d+) mana per 5 sec", "+{} MP5"), (r"Restores \+?\s*(\d+) health per 5 sec", "+{} HP5"),
+			(r"Increased Defense \+\s*(\d+)", "+{} Def"), (r"chance to dodge an attack by (\d+)%", "+{}% Dodge"),
+			(r"chance to block attacks with a shield by (\d+)%", "+{}% Block")):
+		for m in re.findall(pat, t):
+			out.append(fmt.format(*(m if isinstance(m, tuple) else (m,))))
+	return ", ".join(dict.fromkeys(out))

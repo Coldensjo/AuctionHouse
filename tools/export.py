@@ -304,6 +304,15 @@ class Realm:
 				entry["m"], entry["md"], entry["mt"] = low, day, t
 		return True
 
+	def merge_suffixes(self, t, suffixes):
+		"""Random-enchant prices of a scan ({"itemID:suffix": [lowest, quantity, auctions, median]}) into the daily history."""
+		day = scan_day(t)
+		for key, (low, qty, _, _) in suffixes.items():
+			entry = self.suffixes.setdefault(key, {"m": 0, "md": 0, "d": {}})
+			self.observe(entry, str(day), low, low, qty)
+			if day > entry["md"] or (day == entry["md"] and t >= entry.get("mt", 0)):
+				entry["m"], entry["md"], entry["mt"] = low, day, t
+
 	def partial(self, t, faction, items):
 		"""The previous full scan (time, auctions) when this full scan has far fewer auctions than it, else None."""
 		prev = None
@@ -517,7 +526,7 @@ def without_days(entry, keep):
 	md = max(int(k) for k in d)
 	return {"m": d[str(md)][0], "md": md, "d": d}
 
-def build_realm(realm, items, buckets, auctionator_scan, tcfg, hide=None):
+def build_realm(realm, items, buckets, auctionator_scan, tcfg, hide=None, suffix_stats=None):
 	"""Writes site/data/<realm>/ and returns the realm summary for realms.json.
 	hide: a period {from, to, label} (days) the site can leave out; its statistics go to index-x.json and market-x.json."""
 	arc = realm.items
@@ -531,12 +540,17 @@ def build_realm(realm, items, buckets, auctionator_scan, tcfg, hide=None):
 	latest_full = full_all[-1] if full_all and scan_day(full_all[-1][0]) == today else None
 	S = realm.store.sales
 
-	# Current auctions (newest auction list per faction): per item [[seller, count, buyout, timeLeft, bid]]
+	# Current auctions (newest auction list per faction): per item [[seller, count, buyout, timeLeft, bid, suffix?]]
+	# (Blizzard's lists carry the random enchantment as a 7th field; the suffix is added when there is one)
 	latest_lists = realm.store.latest()
-	current = {}
+	current, suffix_now = {}, {}
 	for t, faction, auctions in latest_lists:
-		for item_id, count, buyout, seller, time_left, bid in auctions:
-			current.setdefault(str(item_id), []).append([seller, count, buyout, time_left, bid])
+		for a in auctions:
+			item_id, count, buyout, seller, time_left, bid = a[:6]
+			bonus = a[6] if len(a) > 6 else 0
+			current.setdefault(str(item_id), []).append([seller, count, buyout, time_left, bid] + ([bonus] if bonus else []))
+			if bonus and buyout > 0 and count > 0:
+				suffix_now.setdefault(str(item_id), {}).setdefault(str(bonus), []).append((-(-buyout // count), count))
 	for rows in current.values():
 		rows.sort(key=lambda a: ((a[2] or a[4]) / max(1, a[1])) if (a[2] or a[4]) else float("inf"))
 	crawl_now = realm.store.crawl_now() # modern auction house: the sellers come from the seller scan
@@ -692,6 +706,17 @@ def build_realm(realm, items, buckets, auctionator_scan, tcfg, hide=None):
 	# scanMean, scans], scans [t, min, qty, auctions, median], the joke prices that were left out [time or day, price,
 	# reason] (newest 50), estimated sales per day [day, units, value, auctions bought, auctions gone] and current
 	# auctions [seller, count, buyout, timeLeft, bid].
+	# Random enchantments per item: {suffix: {"d": [[day, low, high, avail]], "c": [lowest, qty, auctions, median] now}}
+	by_suffix = {}
+	for key, e in realm.suffixes.items():
+		item_id, _, bonus = key.partition(":")
+		if item_id.isdigit() and bonus.isdigit():
+			by_suffix.setdefault(item_id, {})[bonus] = {"d": [[int(d), *v[:3]] for d, v in sorted(e["d"].items(), key=lambda x: int(x[0]))]}
+			if (suffix_stats or {}).get(key):
+				by_suffix[item_id][bonus]["st"] = suffix_stats[key]
+	for item_id, per in suffix_now.items():
+		for bonus, entries in per.items():
+			by_suffix.setdefault(item_id, {}).setdefault(bonus, {"d": []})["c"] = blizzard.summarize(entries)
 	shards = {}
 	for item_id, e in clean.items():
 		days = sorted((int(d), v) for d, v in e["d"].items())
@@ -702,6 +727,7 @@ def build_realm(realm, items, buckets, auctionator_scan, tcfg, hide=None):
 			"sl": sorted(sold.get(item_id, [])),
 			"a": current.get(item_id, [])[:100],
 			"sv": crawl_now.get(item_id), # seller scan: [time, [[qty, unit, [sellers], number of sellers]]]
+			**({"sx": by_suffix[item_id]} if item_id in by_suffix else {}),
 		}
 	for n, shard in shards.items():
 		save_json(os.path.join(out, "h", f"{n}.json"), shard)
@@ -829,7 +855,7 @@ def export(cfg, fetch=True):
 
 	if blizz:
 		# One house (realm) in memory at a time: hourly snapshots of 15 houses do not fit at once on a small server
-		for name, t, faction, scan_items, auctions, meta in blizzard.fetch(cfg, os.path.join(STATE, "blizzard.json")):
+		for name, t, faction, scan_items, auctions, meta, suffixes in blizzard.fetch(cfg, os.path.join(STATE, "blizzard.json")):
 			name = aliases.get(name, name)
 			if name in hidden:
 				continue
@@ -837,6 +863,7 @@ def export(cfg, fetch=True):
 			r.daily["meta"] = meta # region, ruleset and faction, for the site's pickers
 			if r.merge_scan(t, True, faction, scan_items):
 				new_scans += 1
+			r.merge_suffixes(t, suffixes) # the same snapshot again changes nothing
 			if r.store.add_list(t, faction, auctions, r.price_check(tcfg)):
 				new_lists += 1
 			finish(r)
@@ -849,7 +876,7 @@ def export(cfg, fetch=True):
 		for path in glob.glob(os.path.join(ARCHIVE, "*", "daily.json")):
 			d = load_json(path, {})
 			if d.get("realm") and d["realm"] not in hidden:
-				realms[d["realm"]] = types.SimpleNamespace(name=d["realm"], items=d.get("items") or {})
+				realms[d["realm"]] = types.SimpleNamespace(name=d["realm"], items=d.get("items") or {}, suffixes=d.get("suffixes") or {})
 	for raw, t, full, faction, scan_items, auctions in sorted(read_sync_scans(cfg), key=lambda s: s[1]):
 		r = realm(raw)
 		prev = r and full and str(t) not in r.scans.get(scan_day(t), {}) and r.partial(t, faction, scan_items)
@@ -906,6 +933,34 @@ def export(cfg, fetch=True):
 		if wowhead.update_vendors(mine, vendors, load_json(ZONES_FILE, {})):
 			save_json(VENDORS_FILE, vendors)
 
+	# Names of the random enchantments ("of the Eagle"), from one item with each
+	suffix_file = os.path.join(STATE, "suffixes.json")
+	suffix_names = load_json(suffix_file, {})
+	if fetch:
+		examples = {}
+		for r in realms.values():
+			for key in r.suffixes:
+				item_id, _, bonus = key.partition(":")
+				if item_id.isdigit() and bonus.isdigit():
+					examples.setdefault(int(bonus), int(item_id))
+		if wowhead.suffix_names(examples, suffix_names):
+			save_json(suffix_file, suffix_names)
+	# Where one item has two suffixes of the same name (the same enchantment at different strengths), their stats
+	# on that item tell them apart: {"itemID:suffix": "+5 Int, +5 Spi"}
+	suffix_stats = {}
+	same_name = {}
+	for r in realms.values():
+		for key in r.suffixes:
+			item_id, _, bonus = key.partition(":")
+			if item_id.isdigit() and bonus in suffix_names:
+				same_name.setdefault((item_id, suffix_names[bonus]), set()).add(bonus)
+	for (item_id, _), bonuses in same_name.items():
+		if len(bonuses) > 1:
+			for bonus in bonuses:
+				st = wowhead.suffix_stats(item_id, bonus) if fetch or os.path.exists(os.path.join(wowhead.CACHE, "sfx", f"{item_id}-{bonus}")) else ""
+				if st:
+					suffix_stats[f"{item_id}:{bonus}"] = st
+
 	# The game's own sell prices over Wowhead's (in memory only: state/items.json keeps what Wowhead says)
 	game_sell = read_sell_prices(cfg)
 	items = {i: dict(m) if m else m for i, m in items.items()}
@@ -939,7 +994,7 @@ def export(cfg, fetch=True):
 	def summary(r):
 		if blizz:
 			r = Realm(r.name)
-		s = build_realm(r, items, buckets, auctionator_scan, troll_settings(cfg), hide_period(cfg))
+		s = build_realm(r, items, buckets, auctionator_scan, troll_settings(cfg), hide_period(cfg), suffix_stats)
 		if r.daily.get("meta"):
 			s["meta"] = r.daily["meta"]
 		return s
@@ -1005,6 +1060,7 @@ def export(cfg, fetch=True):
 
 	# NPCs selling each recipe (only recipes a vendor sells)
 	save_json(os.path.join(DATA, "vendors.json"), {i: v["sold"] for i, v in vendors.items() if v.get("sold") and int(i) in ids})
+	save_json(os.path.join(DATA, "suffixes.json"), suffix_names)
 	save_json(os.path.join(DATA, "posting.json"), {i: sorted(p.values()) for i, p in posting.items()})
 	save_json(os.path.join(DATA, "disenchant.json"), {
 		"materials": disenchant.MATERIALS,

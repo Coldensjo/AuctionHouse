@@ -119,7 +119,7 @@ def estimate(A, B, dt, ok_price):
 	items, sellers = {}, defaultdict(dict)
 	# a seller listing the item again: the gone auctions most likely to have still been running were cancelled
 	gone.sort(key=lambda a: -still_running(a[4], dt))
-	for item_id, count, buyout, seller, time_left, bid in gone:
+	for item_id, count, buyout, seller, time_left, bid, *_ in gone: # Blizzard rows also carry the suffix
 		rec = items.setdefault(item_id, [0.0, 0.0, 0.0, 0])
 		rec[3] += 1
 		p = still_running(time_left, dt)
@@ -176,7 +176,7 @@ class Store:
 			return False
 		self.save_json(path, auctions)
 		key = str(t)
-		for item_id, count, buyout, seller, _, bid in auctions:
+		for item_id, count, buyout, seller, _, bid, *_ in auctions:
 			if not seller:
 				continue
 			s = self.sellers.setdefault(seller, {"first": t, "last": t, "hist": {}, "items": {}})
