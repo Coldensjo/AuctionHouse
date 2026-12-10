@@ -1025,6 +1025,7 @@ def export(cfg, fetch=True):
 	# Profession that crafts each item: the 1.12 crafting spells plus what this server's recipes teach
 	made_by = {}
 	known = crafted.load()
+	recipes = load_json(os.path.join(HERE, "recipes.json"), {"recipes": {}, "vendor": {}})
 	for i, profs in known.items():
 		for p in profs:
 			made_by.setdefault(i, set()).add(p)
@@ -1048,6 +1049,10 @@ def export(cfg, fetch=True):
 		"items": rows, "classes": classes, "subclasses": subclasses, "slots": slots,
 		"crafted": {p: sorted(v) for p, v in sorted(by_prof.items())},
 		"stats": stats,
+		# what each crafted item takes (tools/recipes.py): [[made per craft, [[reagent, count], ...]], ...], and what
+		# vendors charge for the reagents they sell
+		"recipes": {i: r for i, r in recipes["recipes"].items() if int(i) in rows},
+		"reagentVendor": recipes["vendor"],
 	})
 
 	tooltips = {}

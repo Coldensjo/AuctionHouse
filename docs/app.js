@@ -62,8 +62,40 @@ async function loadRealm(slug) {
 			list.push(it);
 			byId.set(it.id, it);
 		}
+		craftCosts(list, byId);
 		return { list, byId, today: idx.today };
 	}));
+}
+
+// Crafted For: what the reagents of an item's cheapest recipe cost per item made (items.json "recipes"), each at its
+// lowest price now: on the auction house or from a vendor ("reagentVendor"). None when a reagent has no price.
+// Profit: the item's price minus that.
+function craftCosts(list, byId) {
+	const R = S.items.recipes || {}, V = S.items.reagentVendor || {};
+	const unit = id => {
+		const r = byId.get(id), ah = r && r.inScan && r.cur > 0 && !r.troll ? r.cur : null, v = V[id] || null;
+		return ah != null && v != null ? Math.min(ah, v) : ah ?? v;
+	};
+	for (const it of list) {
+		let best = null;
+		for (const [made, regs] of R[it.id] || []) {
+			const parts = regs.map(([r, n]) => ({ r, n, p: unit(r), vendor: !!V[r] && unit(r) === V[r] }));
+			if (parts.some(x => x.p == null)) continue;
+			const cost = parts.reduce((a, x) => a + x.p * x.n, 0) / made;
+			if (!best || cost < best.cost) best = { cost, made, parts };
+		}
+		it.craft = best ? Math.round(best.cost) : null;
+		it.craftRec = best;
+		it.craftProfit = best && it.cur > 0 && !it.troll ? it.cur - it.craft : null;
+	}
+}
+// The reagents behind a Crafted For price, for its tooltip
+function craftTitle(it) {
+	const b = it.craftRec;
+	if (!b) return "";
+	const lines = b.parts.map(x => `${x.n} x ${itemMeta(x.r).name}: ${moneyText(x.p * x.n)}${x.vendor ? " (vendor)" : ""}`);
+	if (b.made !== 1) lines.push(`makes ${b.made} per craft`);
+	return lines.join("\n");
 }
 
 // Professions that craft an item (items.json "crafted": {profession: [itemID, ...]})
@@ -303,10 +335,12 @@ const COLS = {
 	spd: { label: "Sold/Day", title: "Estimated quantity sold per day (last 30 days, scaled to the hours the scans covered)", sort: it => it.spd, cls: "r", fmt: it => (it.spd == null ? num(null) : it.spd.toFixed(it.spd < 10 ? 1 : 0)) },
 	st: { label: "Sell-through", title: "Share of auctions that left the auction house by being bought (last 30 days, estimated)", sort: it => it.st, cls: "r", fmt: it => (it.st == null ? num(null) : it.st + "%") },
 	sp: { label: "Sale Price", title: "Average estimated sale price per item (last 30 days)", sort: it => it.sp, cls: "r", fmt: it => money(it.sp) },
+	craft: { label: "Crafted For", title: "What the reagents cost to craft one, at their lowest price now (auction house or vendor). Hover a price for the reagents.", sort: it => it.craft, cls: "r", fmt: it => (it.craft == null ? money(null) : `<span title="${esc(craftTitle(it))}">${money(it.craft)}</span>`) },
+	craftProfit: { label: "Profit", title: "Price minus Crafted For", sort: it => it.craftProfit, cls: "r", fmt: it => money(it.craftProfit) },
 };
 
 // Fixed column widths, so sorting or a very long price never shifts the columns. The item column takes the rest.
-const MONEY_COLS = new Set(["med", "cur", "a7", "a30", "all", "min", "max", "de", "deProfit", "sell", "value", "price", "total", "sv7", "sp"]);
+const MONEY_COLS = new Set(["med", "cur", "a7", "a30", "all", "min", "max", "de", "deProfit", "sell", "value", "price", "total", "sv7", "sp", "craft", "craftProfit"]);
 const PCT_COLS = new Set(["vs30", "wk", "chg", "vsnow"]);
 const COL_WIDTHS = { item: 0, req: 44, ilvl: 50, av: 64, n: 74, seen: 56, last: 96, vol: 84, posted: 176, qty: 52, sold7: 76, spd: 80, st: 96 };
 function colWidth(c) {
@@ -641,7 +675,7 @@ async function topSellers(el, params) {
 			(lmin == null || it.req >= lmin) && (lmax == null || it.req <= lmax) &&
 			(imin == null || it.ilvl >= imin) && (imax == null || it.ilvl <= imax) &&
 			(!qWords.length || String(it.id) === f.q.trim() || qWords.every(w => it.lname?.includes(w))));
-		list($("#results", el), "top", res, ["item", "req", "ilvl", "sold7", "sv7", "spd", "st", "sp", "cur", "a30"], { onChange: sync, empty: "No items sold in this category yet." });
+		list($("#results", el), "top", res, ["item", "req", "ilvl", "sold7", "sv7", "spd", "cur", "craft", "craftProfit", "sp", "st", "a30"], { onChange: sync, empty: "No items sold in this category yet." });
 	}
 	function sync() {
 		const p = new URLSearchParams();
