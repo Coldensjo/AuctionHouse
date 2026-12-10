@@ -80,9 +80,9 @@ Hover any item for its in-game tooltip with auction, average, disenchant and ven
 - `state/` is not in git. A copy is published with the site under `_state/` (the web server does not serve it),
   and a fresh clone restores it from there automatically on its first export.
 
-## Blizzard API site (on the web server)
+## Blizzard API site (ah.patella.dev, on the web server)
 
-The server also builds a second site, `ah.patella.dev/blizzard/`, from Blizzard's own WoW: Forever auction house
+ah.patella.dev is built on the server from Blizzard's own WoW: Forever auction house
 snapshots: every EU and US house (Alliance, Horde and Blackwater per ruleset, picked on the site by region, ruleset and faction), about once an hour, without the game.
 `tools/blizzard.py` reads the API and turns each snapshot into a full scan, and `tools/export.py` builds the site from
 them when its config says `"source": "blizzard"`. The snapshots carry no seller names. Blizzard's API terms ask for no
@@ -94,7 +94,8 @@ more than 30 days of their data, so `history_days` is 30 there (daily history an
   and a systemd timer that checks every 15 minutes (`journalctl -u auctionhouse-blizzard` shows each run).
 - Battle.net API client (develop.battle.net): `/etc/auctionhouse/blizzard.credentials`, the client ID on the first
   line and the secret on the second (`root:auctionhouse`, mode 640).
-- nginx: `tools/server/nginx-blizzard.conf` inside the `ah.patella.dev` server block.
+- nginx: `tools/server/nginx-ah.conf` (the `ah.patella.dev` server block). The PC site upload (`push`) is off;
+  turn it on and point nginx back at `/var/www/auctionhouse` to serve the addon site instead.
 - `python3 tools/blizzard.py --config /etc/auctionhouse/blizzard.json houses` lists the houses with their names and
   auction counts. Which house is which ruleset and faction is not in the API: `"houses"` under `"blizzard"` maps them.
 

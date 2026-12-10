@@ -6,7 +6,7 @@
 		"ClassicBetaPvP2"
 	],
 	"publish_remote": "wiki:/srv/git/auctionhouse.git",
-	"push": true,
+	"push": false,
 	"realm_aliases": {
 		"PvP Horde": "PvP"
 	},
