@@ -602,9 +602,11 @@ async function topSellers(el, params) {
 	const f = {
 		q: params.get("q") || "", c: params.get("c") ?? "", s: params.get("s") ?? "", sl: params.get("sl") ?? "",
 		lmin: params.get("lmin") || "", lmax: params.get("lmax") || "", imin: params.get("imin") || "", imax: params.get("imax") || "", qmin: params.get("qmin") || "",
-		all: params.get("all") === "1",
+		all: params.get("all") === "1", prof: params.get("prof") || "",
 	};
-	const base = D.list.filter(it => f.all || sellsAny(it));
+	const profs = Object.keys(S.items.crafted || {});
+	// the profession filter narrows the category tree too, so its counts match
+	const base = D.list.filter(it => (f.all || sellsAny(it)) && (!f.prof || craftedBy(it.id).includes(f.prof)));
 
 	const cats = categoryTree(base, f);
 
@@ -614,6 +616,7 @@ async function topSellers(el, params) {
 			<div class="f"><span>Level Range</span><div class="range"><input name="lmin" type="number" min="0" max="80" value="${esc(f.lmin)}"> - <input name="lmax" type="number" min="0" max="80" value="${esc(f.lmax)}"></div></div>
 			<div class="f"><span>Item Level</span><div class="range"><input name="imin" type="number" min="0" value="${esc(f.imin)}"> - <input name="imax" type="number" min="0" value="${esc(f.imax)}"></div></div>
 			<div class="f"><span>Rarity</span><select name="qmin"><option value="">All</option>${QUALITY.slice(0, 6).map((n, i) => `<option value="${i}" class="q${i}" ${f.qmin === String(i) ? "selected" : ""}>${n}${i < 5 ? " +" : ""}</option>`).join("")}</select></div>
+			<div class="f"><span>Crafted By</span><select name="prof"><option value="">Any</option>${profs.map(p => `<option ${f.prof === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>
 			<div class="f"><label class="chk"><input name="all" type="checkbox" ${f.all ? "checked" : ""}> Include items with no sales</label></div>
 			<div class="f"><button type="button" class="btn" id="reset">Reset</button></div>
 			<button type="button" class="btn more-filters">More filters</button>
@@ -649,16 +652,17 @@ async function topSellers(el, params) {
 	}
 	let timer;
 	form.oninput = e => {
-		if (e.target.name === "all") return;
+		if (e.target.name === "all" || e.target.name === "prof") return;
 		const fd = new FormData(form);
 		for (const k of ["q", "lmin", "lmax", "imin", "imax", "qmin"]) f[k] = fd.get(k) || "";
 		clearTimeout(timer);
 		timer = setTimeout(() => { st.page = 0; sync(); apply(); }, 120);
 	};
-	// the checkbox changes which items count, so the category counts need a re-render
+	// the checkbox and the profession change which items count, so the category counts need a re-render
 	form.onchange = e => {
-		if (e.target.name !== "all") return;
-		f.all = e.target.checked;
+		if (e.target.name !== "all" && e.target.name !== "prof") return;
+		if (e.target.name === "all") f.all = e.target.checked;
+		else f.prof = e.target.value;
 		st.page = 0;
 		sync();
 		route();
