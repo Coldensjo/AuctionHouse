@@ -2,7 +2,7 @@
 # Sets up the Blizzard API site on the web server (Ubuntu, run as root). Safe to run again.
 #   sh tools/server/install.sh
 # Then put the Battle.net API client in /etc/auctionhouse/blizzard.credentials (id on line 1, secret on line 2)
-# and add tools/server/nginx-blizzard.conf to the ah.patella.dev server block.
+# and use tools/server/nginx-ah.conf as the ah.patella.dev server block.
 set -e
 REPO=https://github.com/Coldensjo/AuctionHouse.git
 id auctionhouse >/dev/null 2>&1 || useradd --system --home /var/lib/auctionhouse-blizzard --shell /usr/sbin/nologin auctionhouse
