@@ -1,0 +1,16 @@
+{
+	"source": "blizzard",
+	"site_title": "Auction House (Blizzard)",
+	"history_days": 30,
+	"scan_history_days": 14,
+	"push": false,
+	"wow_path": "",
+	"realm_order": [],
+	"hide_realms": [],
+	"hideable_period": {},
+	"deploy_dir": "/var/www/auctionhouse-blizzard",
+	"blizzard": {
+		"region": "eu",
+		"credentials_file": "/etc/auctionhouse/blizzard.credentials"
+	}
+}

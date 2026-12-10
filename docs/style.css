@@ -62,6 +62,9 @@ h3 { font-size: 16px; margin-bottom: 8px; }
 .quick { position: relative; flex: 1 1 260px; max-width: 420px; }
 .quick input { width: 100%; }
 .realm { display: flex; align-items: center; gap: 8px; color: var(--gold); }
+.hide-period { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; user-select: none; }
+.hide-period:has(input:checked) { color: var(--gold); }
+.hide-period[hidden] { display: none; }
 .scan-info { margin-left: auto; color: var(--muted); font-size: 13px; text-align: right; }
 .scan-info b { color: var(--white); }
 
@@ -130,10 +133,22 @@ label.chk { color: var(--text); cursor: pointer; white-space: nowrap; }
 .filters .f > span { color: var(--gold); }
 .filters .f.name input { width: 220px; }
 .range { display: flex; align-items: center; gap: 4px; }
+.stat-filters { flex-basis: 100%; display: flex; align-items: flex-start; gap: 14px; font-size: 13px; }
+.stat-filters .lbl { color: var(--gold); line-height: 30px; }
+/* stat filters side by side, wrapping onto lines that line up with the first */
+.stat-list { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-height: 30px; }
+.stat-row { display: inline-flex; align-items: center; gap: 3px; }
+/* compact, so several stat filters fit on one line (the stat list's longest names are cut short when closed) */
+.stat-row select[data-k] { width: 128px; }
+.stat-row select[data-op] { width: 42px; padding-left: 4px; padding-right: 2px; }
+.stat-row input { width: 52px; }
+.stat-row .btn.small { padding: 2px 7px; }
 .browse { display: grid; grid-template-columns: 186px minmax(0, 1fr); gap: 14px; }
 .cats { padding: 6px 0; max-height: calc(100vh - 230px); overflow: auto; position: sticky; top: 80px; align-self: start; }
 .cats a { display: block; padding: 3px 10px; color: var(--gold); cursor: pointer; white-space: nowrap; }
 .cats a.sub { padding-left: 26px; color: var(--text); font-size: 13px; }
+.cats a.sub2 { padding-left: 40px; color: var(--muted); font-size: 12px; }
+.cats a.sub2:hover { color: var(--text); }
 .cats a:hover { background: linear-gradient(90deg, rgba(80, 140, 255, .28), transparent); }
 .cats a.on { color: #fff; background: linear-gradient(90deg, rgba(255, 209, 0, .25), transparent); }
 .cats .count { float: right; color: var(--muted); font-size: 11px; margin-left: 8px; }
@@ -160,7 +175,8 @@ table.list { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .list tbody tr:hover { background: linear-gradient(90deg, rgba(80, 140, 255, .32), rgba(80, 140, 255, .08)); }
 .list.fixed { table-layout: fixed; }
 .list.fixed th, .list.fixed td { overflow: hidden; text-overflow: ellipsis; }
-.list td.item .iname { max-width: 100%; vertical-align: middle; }
+.list td.item .iwrap { max-width: 100%; vertical-align: middle; }
+.iwrap .iname { min-width: 0; }
 .iname .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .list .empty td { text-align: center; padding: 40px; color: var(--muted); cursor: default; }
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; color: var(--muted); flex-wrap: wrap; }
@@ -182,6 +198,18 @@ table.list { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .q4 { color: var(--q4); } .q5 { color: var(--q5); } .q6 { color: var(--q6); } .q7 { color: var(--q7); }
 .q { color: var(--gold); }
 .iname { text-shadow: 1px 1px 0 #000; display: inline-flex; align-items: center; gap: 8px; }
+/* item name with its copy button on the left */
+.iwrap { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+button.copy {
+	flex: none; display: inline-flex; align-items: center; justify-content: center;
+	width: 20px; height: 20px; padding: 0; cursor: pointer;
+	color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 3px;
+}
+button.copy:hover, button.copy:focus-visible { color: var(--gold); border-color: #5c5040; background: rgba(0, 0, 0, .35); outline: none; }
+button.copy.done { color: #1eff00; border-color: transparent; }
+button.copy.fail { color: #ff4040; }
+h1 button.copy { width: 26px; height: 26px; margin-right: 4px; }
+h1 button.copy svg { width: 16px; height: 16px; }
 
 /* ---- money ---- */
 .money { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--white); }
@@ -235,9 +263,7 @@ table.list { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .item-head h1 { font-size: 26px; }
 .item-head .sub { color: var(--muted); }
 .item-head .links { margin-left: auto; display: flex; gap: 8px; }
-h1.seller-name { color: var(--gold); }
-a.seller { color: #69ccf0; }
-a.seller:hover { color: var(--white); }
+.seller { color: #69ccf0; }
 .item-grid { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; align-items: start; }
 .stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .kv { display: grid; grid-template-columns: 1fr auto; gap: 3px 14px; font-size: 13.5px; }
@@ -282,7 +308,7 @@ a.seller:hover { color: var(--white); }
 .crate-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
 .crate-cards .val { white-space: nowrap; }
 .bundle { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; white-space: nowrap; }
-.bundle .iname { min-width: 0; }
+.bundle .iname, .bundle .iwrap { min-width: 0; }
 .crate-opts tbody tr { cursor: default; }
 .crate-opts tr.best td { background: rgba(30, 255, 0, .08); }
 .crate-opts tr.best td:first-child { box-shadow: inset 3px 0 0 var(--up); }

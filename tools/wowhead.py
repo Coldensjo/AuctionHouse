@@ -197,6 +197,67 @@ def reparse_tooltips(items):
 			n += 1
 	return n
 
+# Stats read from tooltips, for the stat filters on Browse. Keys are what the site's STATS table names.
+_PRIMARY = {"Strength": "str", "Agility": "agi", "Stamina": "sta", "Intellect": "int", "Spirit": "spi"}
+_SCHOOLS = {"Fire": "fire", "Frost": "frost", "Shadow": "shadow", "Nature": "nature", "Arcane": "arcane", "Holy": "holy"}
+_EQUIP = [ # (pattern on the text of an Equip: line, stat keys it adds to)
+	(r"^Increases damage and healing done by magical spells and effects by up to (\d+)", ["sd", "heal", *("sd" + s for s in _SCHOOLS.values())]),
+	(r"^Increases damage done by magical spells and effects by up to (\d+)", ["sd", *("sd" + s for s in _SCHOOLS.values())]),
+	(r"^Increases healing done (?:by magical spells and effects )?by up to (\d+)", ["heal"]),
+	*((r"^Increases damage done by %s spells and effects by up to (\d+)" % n, ["sd" + k]) for n, k in _SCHOOLS.items()),
+	(r"^\+(\d+) Attack Power\.?$", ["ap"]),
+	(r"^\+(\d+) ranged Attack Power\.?$", ["rap"]),
+	(r"^Improves your chance to hit by ([\d.]+)%", ["hit"]),
+	(r"^Improves your chance to get a critical strike by ([\d.]+)%", ["crit"]),
+	(r"^Improves your chance to get a critical strike with spells by ([\d.]+)%", ["scrit"]),
+	(r"^Improves your chance to hit with spells by ([\d.]+)%", ["shit"]),
+	(r"^Increased Defense \+(\d+)", ["def"]),
+	(r"^Increases your chance to dodge an attack by ([\d.]+)%", ["dodge"]),
+	(r"^Increases your chance to parry an attack by ([\d.]+)%", ["parry"]),
+	(r"^Increases your chance to block attacks with a shield by ([\d.]+)%", ["block"]),
+	(r"^Increases the block value of your shield by (\d+)", ["bv"]),
+	(r"^Restores (\d+) mana per 5 sec", ["mp5"]),
+]
+
+def tooltip_stats(tt):
+	"""{stat: value} for an item's tooltip; {"re": 1} marks a random enchantment (stats vary per listing)."""
+	own = re.split(r'whtt-sellprice|\(\d\) Set:', tt)[0] # the item's own part, without set bonuses
+	text = re.sub(r"<br\s*/?>|</?(?:table|tr|td|th|div)\b[^>]*>", "\n", own, flags=re.I)
+	text = html.unescape(re.sub(r"<[^>]+>", "", text))
+	st = {}
+	def add(k, v):
+		v = round(st.get(k, 0) + v, 2)
+		st[k] = int(v) if v == int(v) else v
+	for line in (l.strip() for l in text.split("\n")):
+		if not line:
+			continue
+		if line == "<Random enchantment>":
+			st["re"] = 1
+		elif m := re.fullmatch(r"([+-]\d+) (Strength|Agility|Stamina|Intellect|Spirit)", line):
+			add(_PRIMARY[m.group(2)], int(m.group(1)))
+		elif m := re.fullmatch(r"\+?(\d+) Armor", line):
+			add("armor", int(m.group(1)))
+		elif m := re.fullmatch(r"(\d+) Block", line):
+			add("bv", int(m.group(1)))
+		elif m := re.fullmatch(r"\+(\d+) (\w+) Resistance", line):
+			if m.group(2) in _SCHOOLS:
+				add("res" + _SCHOOLS[m.group(2)], int(m.group(1)))
+		elif m := re.fullmatch(r"\+(\d+) All Resistances", line):
+			for k in ("fire", "frost", "shadow", "nature", "arcane"):
+				add("res" + k, int(m.group(1)))
+		elif m := re.fullmatch(r"\(([\d.]+) damage per second\)", line):
+			add("dps", float(m.group(1)))
+		elif m := re.fullmatch(r"Speed ([\d.]+)", line):
+			add("speed", float(m.group(1)))
+		elif line.startswith("Equip: "):
+			eq = line[7:].strip()
+			for pat, keys in _EQUIP:
+				if m := re.search(pat, eq, re.I):
+					for k in keys:
+						add(k, float(m.group(1)))
+					break
+	return st
+
 def _cached(kind, item_id, url):
 	path = os.path.join(CACHE, kind, f"{item_id}")
 	if os.path.exists(path):

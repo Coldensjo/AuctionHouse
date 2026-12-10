@@ -1,6 +1,7 @@
 # Auction House
 
-A World of Warcraft Classic styled website for your Auctionator scan data, hosted on GitHub Pages.
+A World of Warcraft Classic styled website for your Auctionator scan data, hosted on your own web server
+(or GitHub Pages).
 
 ## Uploading scans automatically
 
@@ -44,19 +45,13 @@ question on or off.
 - **Market**: items, listings, auctions, market value, a price index and estimated sales per scan and per day, recent scans,
   a category breakdown, best sellers, the biggest risers and fallers, the most listed, valuable, expensive and volatile
   items, and items new to or gone from the market.
-- **Sellers**: everyone with auctions, their listed value and estimated sales. A page per seller shows what they
-  list now, every item they have listed, their auctions per scan and their estimated sales.
 - **Top Sellers**: estimated sales per item, with the same category tree and filters as Browse (name, level, item level,
   rarity). Sortable by sold in 7 days, sales value, sold per day, sell-through and average sale price. Every item page
   also shows the top sellers in its category.
-- **Deals**: items listed below their 30 day average.
 - **Disenchant**: items worth more disenchanted than their buyout, enchanting material prices, and value per item level.
-- **Vendor Flips**: items listed below vendor price, and vendor items listed above vendor price.
 - **Crates**: what it costs to fill each Waylaid Crate for Merchant's Favor (the crate plus its cheapest bundle, minus the
   silver paid at turn-in), ranked by net cost per Favor, with every bundle each crate accepts. Uses the 7 day average or the latest scan, filters by level and
   crate quality, and can leave the crate's price out for crates you already have.
-- **Vendor Recipes**: recipes a vendor sells that are also on the auction house, vendor price vs auction price,
-  with the vendors' names, zones, faction and limited stock. Filter by faction and profession.
 
 Hover any item for its in-game tooltip with auction, average, disenchant and vendor prices. Press `/` to search.
 
@@ -80,18 +75,45 @@ Hover any item for its in-game tooltip with auction, average, disenchant and ven
   They are stored in `state/items.json` and `state/icons/`. Which vendors sell each recipe comes from the
   recipe's Wowhead page. That is stored in `state/vendors.json` and rechecked every 30 days.
 - The site is built into `site/` from `docs/` (plain HTML, CSS and JS, no build step) plus the data, split
-  into small files so pages load fast. `site/` is published to the `gh-pages` branch as a single commit that
-  is replaced on every upload, so frequent uploads do not grow the repository.
-- `state/` is not in git. A copy is published with the site under `_state/`, and a fresh clone restores it
-  from there automatically on its first export.
+  into small files so pages load fast. `site/` is published to the `gh-pages` branch of `publish_remote` as a
+  single commit that is replaced on every upload, so frequent uploads do not grow the repository.
+- `state/` is not in git. A copy is published with the site under `_state/` (the web server does not serve it),
+  and a fresh clone restores it from there automatically on its first export.
+
+## Blizzard API site (on the web server)
+
+The server also builds a second site, `ah.patella.dev/blizzard/`, from Blizzard's own WoW: Forever auction house
+snapshots: every house of the region (Alliance, Horde and Blackwater per ruleset), about once an hour, without the game.
+`tools/blizzard.py` reads the API and turns each snapshot into a full scan, and `tools/export.py` builds the site from
+them when its config says `"source": "blizzard"`. The snapshots carry no seller names. Blizzard's API terms ask for no
+more than 30 days of their data, so `history_days` is 30 there (daily history and sales too).
+
+- Set up with `sh tools/server/install.sh` (as root): a system user `auctionhouse`, this repository cloned to
+  `/opt/auctionhouse` (it pulls `master` before every run), state in `/var/lib/auctionhouse-blizzard`, the site in
+  `/var/www/auctionhouse-blizzard`, settings in `/etc/auctionhouse/blizzard.json` (from `tools/server/blizzard.json`),
+  and a systemd timer that checks every 15 minutes (`journalctl -u auctionhouse-blizzard` shows each run).
+- Battle.net API client (develop.battle.net): `/etc/auctionhouse/blizzard.credentials`, the client ID on the first
+  line and the secret on the second (`root:auctionhouse`, mode 640).
+- nginx: `tools/server/nginx-blizzard.conf` inside the `ah.patella.dev` server block.
+- `python3 tools/blizzard.py --config /etc/auctionhouse/blizzard.json houses` lists the houses with their names and
+  auction counts. Which house is which ruleset and faction is not in the API: `"houses"` under `"blizzard"` maps them.
 
 ## Settings (`config.json`)
 
 - `wow_path`: your WoW install folder (the one containing `WTF`).
+- `publish_remote`: where the site is uploaded, as a git remote. Empty means this repository's `origin`
+  (GitHub Pages). For your own server, a bare repository over ssh (e.g. `wiki:/srv/git/auctionhouse.git`, with
+  `wiki` a `Host` in `~/.ssh/config` and key login, since the sync runs hidden) whose `post-receive` hook checks
+  `gh-pages` out into the web root:
+  `git --work-tree=/var/www/auctionhouse checkout -f gh-pages && git --work-tree=/var/www/auctionhouse clean -fd`.
+  Have the web server refuse `/_state/`.
 - `realm_aliases`: merge realms, for example `{"ClassicBetaPvP": "PvP"}` if a realm was renamed.
 - `hide_realms`: realm names to leave off the site.
 - `realm_order`: order of the realm dropdown.
 - `scan_history_days`: how long per-scan detail is kept (daily history is kept forever).
+- `hideable_period`: `{"from": "2026-11-05", "to": "2026-11-15", "label": "first week"}` (both days included) puts a
+  "Hide first week" checkbox in the site's header, on by default. When it is on, those scans are left out of every
+  statistic, chart and estimate (the export writes `index-x.json` and `market-x.json` without them). Leave it empty for no checkbox.
 - `check_interval_seconds`: how often the sync looks for new data.
 - `troll_filter`: joke listings (an item worth nothing put up for thousands or millions of gold) are left out
   of every price, average, chart and market total. The archive keeps them, so changing these settings

@@ -38,24 +38,32 @@ function load(key, fn) {
 	return once[key] || (once[key] = fn().catch(e => { delete once[key]; throw e; }));
 }
 
+// A period the export lets the site hide (realm.hide: {from, to, label, items, days, scans, ...} in days).
+// Hidden by default; the choice is remembered per browser.
+S.hidePeriod = (() => { try { return localStorage.getItem("hidePeriod") !== "0"; } catch { return true; } })();
+const hiding = () => !!(S.realm?.hide && S.hidePeriod);
+const hiddenDay = d => hiding() && d >= S.realm.hide.from && d <= S.realm.hide.to;
+const dayOfTime = t => Math.floor((t - S.meta.day0) / 86400);
+const variant = () => (hiding() ? "-x" : ""); // index-x.json and market-x.json leave the period out
+
 async function loadRealm(slug) {
-	return load("realm:" + slug, async () => {
-		const idx = await getJSON(`${slug}/index.json`);
+	const v = variant();
+	return (S.data[slug] = await load(`realm:${slug}${v}`, async () => {
+		const idx = await getJSON(`${slug}/index${v}.json`);
 		const cols = idx.cols, list = [], byId = new Map();
 		for (const row of idx.rows) {
 			const it = {};
 			cols.forEach((c, i) => (it[c] = row[i]));
 			Object.assign(it, itemMeta(it.id));
 			it.inScan = it.inScan == null ? it.last === idx.today : !!it.inScan; // in the latest full scan
-			// A joke listing has no real price (cur is empty), so it can't be a flip or a disenchant buy.
+			// A joke listing has no real price (cur is empty), so it can't be a disenchant buy.
 			const buyable = it.inScan && it.cur > 0 && !it.troll;
 			it.deProfit = it.de && buyable ? it.de - it.cur : null;
-			it.flip = it.sell && buyable ? it.sell - it.cur : null;
 			list.push(it);
 			byId.set(it.id, it);
 		}
-		return (S.data[slug] = { list, byId, today: idx.today });
-	});
+		return { list, byId, today: idx.today };
+	}));
 }
 
 // Professions that craft an item (items.json "crafted": {profession: [itemID, ...]})
@@ -66,6 +74,39 @@ function craftedBy(id) {
 			for (const i of ids) S.craftedBy.set(i, [...(S.craftedBy.get(i) || []), p]);
 	}
 	return S.craftedBy.get(id) || [];
+}
+
+// Stats an item has, read from its tooltip at export (items.json "stats": {id: {key: value}}).
+// "re" marks a random enchantment ("of the Monkey"): its stats depend on the suffix, and prices here are per item, not per suffix.
+const itemStats = id => S.items.stats?.[id] || null;
+const STATS = [
+	["Attributes", [["str", "Strength"], ["agi", "Agility"], ["sta", "Stamina"], ["int", "Intellect"], ["spi", "Spirit"]]],
+	["Defense", [["armor", "Armor"], ["def", "Defense"], ["dodge", "Dodge %"], ["parry", "Parry %"], ["block", "Block %"], ["bv", "Block Value"]]],
+	["Physical", [["ap", "Attack Power"], ["rap", "Ranged Attack Power"], ["hit", "Hit %"], ["crit", "Crit %"], ["dps", "Weapon DPS"], ["speed", "Weapon Speed"]]],
+	["Spell", [["sd", "Spell Damage"], ["heal", "Healing"], ["sdfire", "Fire Damage"], ["sdfrost", "Frost Damage"], ["sdshadow", "Shadow Damage"],
+		["sdnature", "Nature Damage"], ["sdarcane", "Arcane Damage"], ["sdholy", "Holy Damage"], ["shit", "Spell Hit %"], ["scrit", "Spell Crit %"], ["mp5", "Mana per 5"]]],
+	["Resistances", [["resfire", "Fire Resistance"], ["resfrost", "Frost Resistance"], ["resshadow", "Shadow Resistance"], ["resnature", "Nature Resistance"], ["resarcane", "Arcane Resistance"]]],
+];
+const STAT_NAMES = Object.fromEntries(STATS.flatMap(([, l]) => l));
+const STAT_SHORT = { str: "Str", agi: "Agi", sta: "Sta", int: "Int", spi: "Spi", armor: "Armor", def: "Def", dodge: "Dodge", parry: "Parry", block: "Block",
+	bv: "BV", ap: "AP", rap: "RAP", hit: "Hit", crit: "Crit", dps: "DPS", speed: "Speed", sd: "SP", heal: "Heal", sdfire: "Fire", sdfrost: "Frost",
+	sdshadow: "Shadow", sdnature: "Nature", sdarcane: "Arcane", sdholy: "Holy", shit: "S.Hit", scrit: "S.Crit", mp5: "MP5",
+	resfire: "Fire Res", resfrost: "Frost Res", resshadow: "Shad Res", resnature: "Nat Res", resarcane: "Arc Res" };
+const STAT_OPS = { ge: "\u2265", le: "\u2264", eq: "=" };
+// URL form: st=agi:ge:10,sta:ge:5
+const parseStatFilters = v => (v || "").split(",").map(x => x.split(":")).filter(([k, op]) => STAT_NAMES[k] && STAT_OPS[op])
+	.map(([k, op, val]) => ({ k, op, v: val ?? "" }));
+const statFiltersParam = rows => rows.map(r => `${r.k}:${r.op}:${r.v}`).join(",");
+// A sortable column per filtered stat
+function statCol(k) {
+	const key = "st_" + k;
+	COLS[key] ||= { label: STAT_SHORT[k] || k, title: STAT_NAMES[k], cls: "r",
+		sort: it => (itemStats(it.id)?.re ? null : itemStats(it.id)?.[k] ?? 0),
+		fmt: it => {
+			const s = itemStats(it.id);
+			return s?.re ? `<span class="muted" title="Random enchantment: stats vary">?</span>` : (s?.[k] ? num(s[k]) : `<span class="muted">-</span>`);
+		} };
+	return key;
 }
 
 function itemMeta(id) {
@@ -79,8 +120,14 @@ const shardOf = id => id % S.meta.shards;
 async function itemHistory(id) {
 	const key = `${S.realm.slug}/${shardOf(id)}`;
 	if (!S.hist[key]) S.hist[key] = await load("h:" + key, () => getJSON(`${S.realm.slug}/h/${shardOf(id)}.json`));
-	const h = S.hist[key][id] || { d: [], s: [] };
-	return Array.isArray(h) ? { d: h, s: [] } : h; // older exports: daily rows only
+	const raw = S.hist[key][id] || { d: [], s: [] };
+	const h = Array.isArray(raw) ? { d: raw, s: [] } : raw; // older exports: daily rows only
+	if (!hiding()) return h;
+	const byDay = r => !hiddenDay(r[0]), byTime = r => !hiddenDay(dayOfTime(r[0]));
+	return {
+		...h, d: h.d.filter(byDay), s: (h.s || []).filter(byTime), sl: h.sl && h.sl.filter(byDay),
+		x: h.x && h.x.filter(r => (r[0] > 1e6 ? byTime(r) : byDay(r))), // a joke price is a scan time or a day
+	};
 }
 async function tooltipHtml(id) {
 	const n = shardOf(id);
@@ -147,13 +194,16 @@ function timeAgo(ts) {
 	return `${Math.round(s / 86400)} days ago`;
 }
 const icon = (it, size = "") => `<span class="ic ${size} q${it.q}"><img loading="lazy" src="icons/${esc(it.icon)}.jpg" alt="" onerror="this.onerror=null;this.src='icons/inv_misc_questionmark.jpg'"></span>`;
-const itemLink = (it, size = "") => `<a class="iname q${it.q}" href="${href("item", it.id)}" data-tip="${it.id}">${icon(it, size)}<span class="nm">${esc(it.name)}</span></a>`;
+// A small button that copies an item's name (see the click handler near the end)
+const COPY_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M11 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+const copyBtn = name => `<button type="button" class="copy" data-copy="${esc(name)}" title="Copy name" aria-label="Copy the name ${esc(name)}">${COPY_SVG}</button>`;
+const itemLink = (it, size = "") => `<span class="iwrap">${copyBtn(it.name)}<a class="iname q${it.q}" href="${href("item", it.id)}" data-tip="${it.id}">${icon(it, size)}<span class="nm">${esc(it.name)}</span></a></span>`;
 const TIME_LEFT = ["", "Short", "Medium", "Long", "Very Long"];
 const TIME_LEFT_TITLE = ["", "Under 30 minutes", "30 minutes to 2 hours", "2 to 8 hours", "8 to 24 hours"];
 const TIME_LEFT_MODERN = ["", "Under 30 minutes", "30 minutes to 2 hours", "2 to 12 hours", "12 to 48 hours"];
 // 1-4: classic auction house, 11-14: modern auction house (wider bands)
 const timeLeft = tl => `<span title="${(tl > 10 ? TIME_LEFT_MODERN : TIME_LEFT_TITLE)[tl % 10] || ""}">${TIME_LEFT[tl % 10] || "-"}</span>`;
-const sellerLink = name => (name ? `<a class="seller" href="${href("seller", name)}">${esc(name)}</a>` : `<span class="muted">Unknown</span>`);
+const sellerLink = name => (name ? `<span class="seller">${esc(name)}</span>` : `<span class="muted">Unknown</span>`);
 const SALES_NOTE = "Estimated by comparing full scans: an auction that is gone while it still had time left was most likely bought (unless the seller listed the item again, then it was cancelled). Auctions listed and bought between two scans are never seen, so more scans give better numbers.";
 const className = it => (S.items.classes[it.c] || "Unknown");
 const subName = it => S.items.subclasses[`${it.c}:${it.s}`] || "";
@@ -175,15 +225,30 @@ function href(view, arg, params) {
 	return `#/${S.realm.slug}/${view}${arg != null ? "/" + encodeURIComponent(arg) : ""}${qs}`;
 }
 
-const VIEWS = { browse, top: topSellers, item: itemView, market, sellers, seller: sellerView, deals, disenchant, flips, recipes, crates };
+// "Nov 5 - 15" (or "Oct 30 - Nov 2") for a period in days
+function periodText(p) {
+	const a = dayDate(p.from), b = dayDate(p.to);
+	const md = { month: "short", day: "numeric" };
+	return `${a.toLocaleDateString("en-US", md)} - ${a.getMonth() === b.getMonth() ? b.getDate() : b.toLocaleDateString("en-US", md)}`;
+}
+
+const VIEWS = { browse, top: topSellers, item: itemView, market, disenchant, crates };
 let routeToken = 0;
 async function route() {
 	const { realm, view, arg, params } = parseHash();
 	const token = ++routeToken;
 	S.realm = realm;
 	$("#realm").value = realm.slug;
-	$("#scan-info").innerHTML = `Last scan <b>${timeAgo(realm.lastScan)}</b><br>${realm.items.toLocaleString()} items &middot; ${realm.days} days${realm.scans ? ` &middot; ${realm.scans} scans` : ""} of history`;
-	const tab = view === "item" ? null : view === "seller" ? "sellers" : view;
+	const counts = hiding() ? realm.hide : realm;
+	$("#scan-info").innerHTML = `Last scan <b>${timeAgo(realm.lastScan)}</b><br>${counts.items.toLocaleString()} items &middot; ${counts.days} days${counts.scans ? ` &middot; ${counts.scans} scans` : ""} of history`;
+	const hp = $("#hide-period");
+	hp.hidden = !realm.hide;
+	if (realm.hide) {
+		$("input", hp).checked = S.hidePeriod;
+		$("span", hp).textContent = `Hide ${realm.hide.label} (${periodText(realm.hide)})`;
+		hp.title = `Leaves the scans from ${periodText(realm.hide)} out of every price, average, chart and estimate`;
+	}
+	const tab = view === "item" ? null : view;
 	$$("#tabs a").forEach(a => {
 		a.classList.toggle("on", a.dataset.view === tab);
 		a.href = href(a.dataset.view);
@@ -228,10 +293,7 @@ const COLS = {
 	de: { label: "Disenchant", title: "Expected disenchant value at current material prices (era table)", sort: it => it.de, cls: "r", fmt: it => money(it.de) },
 	deProfit: { label: "DE Profit", sort: it => it.deProfit, cls: "r", fmt: it => money(it.deProfit) },
 	sell: { label: "Vendor", title: "Vendor sell price", sort: it => it.sell, cls: "r", fmt: it => (it.sell ? money(it.sell) : `<span class="muted">-</span>`) },
-	flip: { label: "Profit", title: "Vendor price minus auction price", sort: it => it.flip, cls: "r", fmt: it => money(it.flip) },
 	value: { label: "Listed Value", title: "Price x quantity available", sort: it => it.cur * it.av, cls: "r", fmt: it => money(it.cur * it.av) },
-	discount: { label: "Discount", title: "Below the 30 day average", sort: it => -it.vs30, cls: "r", fmt: it => pct(it.vs30, true) },
-	gain: { label: "Potential", title: "30 day average minus current price", sort: it => it.a30 - it.cur, cls: "r", fmt: it => money(it.a30 - it.cur) },
 	sold7: { label: "Sold 7d", title: "Estimated quantity sold in the last 7 days", sort: it => it.sold7, cls: "r", fmt: it => num(it.sold7) },
 	sv7: { label: "Sales 7d", title: "Estimated value sold in the last 7 days", sort: it => it.sv7, cls: "r", fmt: it => money(it.sv7) },
 	spd: { label: "Sold/Day", title: "Estimated quantity sold per day (last 30 days, scaled to the hours the scans covered)", sort: it => it.spd, cls: "r", fmt: it => (it.spd == null ? num(null) : it.spd.toFixed(it.spd < 10 ? 1 : 0)) },
@@ -240,23 +302,52 @@ const COLS = {
 };
 
 // Fixed column widths, so sorting or a very long price never shifts the columns. The item column takes the rest.
-const MONEY_COLS = new Set(["med", "cur", "a7", "a30", "all", "min", "max", "de", "deProfit", "sell", "flip", "value", "gain", "vprice", "vdiff", "buy", "price", "total", "sv7", "sp"]);
-const PCT_COLS = new Set(["vs30", "wk", "chg", "discount", "vmargin", "markup", "vsnow"]);
-const COL_WIDTHS = { item: 0, req: 44, ilvl: 50, av: 64, n: 74, seen: 56, last: 96, vol: 84, prof: 116, npcs: 270, posted: 176, qty: 52, sold7: 76, spd: 80, st: 96 };
+const MONEY_COLS = new Set(["med", "cur", "a7", "a30", "all", "min", "max", "de", "deProfit", "sell", "value", "price", "total", "sv7", "sp"]);
+const PCT_COLS = new Set(["vs30", "wk", "chg", "vsnow"]);
+const COL_WIDTHS = { item: 0, req: 44, ilvl: 50, av: 64, n: 74, seen: 56, last: 96, vol: 84, posted: 176, qty: 52, sold7: 76, spd: 80, st: 96 };
 function colWidth(c) {
 	if (c in COL_WIDTHS) return COL_WIDTHS[c];
+	if (c.startsWith("st_")) return 72;
 	if (MONEY_COLS.has(c)) return 132;
 	if (PCT_COLS.has(c)) return 78;
 	return 110;
 }
 
-function list(el, key, data, cols, opts = {}) {
-	const st = S.lists[key] || (S.lists[key] = { sort: opts.sort || cols[0], dir: opts.dir ?? -1, page: 0 });
+// Lists never scroll sideways: columns that do not fit the width there is are left out, rightmost first
+// (never the item, the price, the sorted column, a stat filter's column or opts.keep), and the lists are laid out
+// again when their width changes (window resized, a scroll bar came or went).
+const ITEM_MIN = 190; // the item column's narrowest
+function fitColumns(el, cols, keep) {
+	if (!el.clientWidth) return cols; // not laid out (hidden)
+	const room = el.clientWidth - 4; // table borders
+	const fixed = c => c === "item" || c === "cur" || c.startsWith("st_") || keep.includes(c);
+	const out = cols.slice();
+	const width = () => out.reduce((a, c) => a + (colWidth(c) || ITEM_MIN), 0);
+	for (let i = out.length - 1; i >= 0 && width() > room; i--)
+		if (!fixed(out[i])) out.splice(i, 1);
+	return out;
+}
+const listResize = typeof ResizeObserver === "function" && new ResizeObserver(entries => {
+	for (const { target: el } of entries) {
+		if (!el.isConnected) { listResize.unobserve(el); continue; } // a page that was left
+		if (el._list && el.clientWidth !== el._w) {
+			clearTimeout(el._rt);
+			el._rt = setTimeout(() => el.isConnected && el.clientWidth !== el._w && list(el, ...el._list), 100);
+		}
+	}
+});
+
+function list(el, key, data, allCols, opts = {}) {
+	const st = S.lists[key] || (S.lists[key] = { sort: opts.sort || allCols[0], dir: opts.dir ?? -1, page: 0 });
 	if (opts.resetPage) {
 		st.page = 0;
 		opts = { ...opts, resetPage: false }; // only this render; the pager and sort clicks below re-render with opts
 	}
-	const col = COLS[st.sort] || COLS[cols[0]];
+	const cols = fitColumns(el, allCols, [st.sort, ...(opts.keep || [])]);
+	el._list = [key, data, allCols, opts];
+	el._w = el.clientWidth;
+	if (listResize && !el._observed) { listResize.observe(el); el._observed = true; }
+	const col = COLS[st.sort] || COLS[allCols[0]];
 	const sorted = data.slice().sort((a, b) => {
 		const x = col.sort(a), y = col.sort(b);
 		if (x == null && y == null) return 0;
@@ -270,7 +361,7 @@ function list(el, key, data, cols, opts = {}) {
 	const rows = sorted.slice(st.page * size, st.page * size + size);
 	const widths = cols.map(colWidth);
 	const colgroup = `<colgroup>${widths.map(w => `<col${w ? ` style="width:${w}px"` : ""}>`).join("")}</colgroup>`;
-	const minWidth = widths.reduce((a, w) => a + (w || 180), 0);
+	const minWidth = widths.reduce((a, w) => a + (w || ITEM_MIN), 0);
 	const head = cols.map(c => {
 		const d = COLS[c];
 		const cls = [d.cls === "r" ? "r" : "", c === st.sort ? "sorted" : "", c === st.sort && st.dir > 0 ? "asc" : ""].join(" ");
@@ -292,19 +383,56 @@ function list(el, key, data, cols, opts = {}) {
 			st.sort = c;
 			st.page = 0;
 			opts.onChange?.(st);
-			return list(el, key, data, cols, opts);
+			return list(el, key, data, allCols, opts);
 		}
 		const pg = e.target.closest("[data-page]");
 		if (pg) {
 			st.page += +pg.dataset.page;
 			opts.onChange?.(st);
-			list(el, key, data, cols, opts);
+			list(el, key, data, allCols, opts);
 			el.scrollIntoView({ block: "start", behavior: "smooth" });
 			return;
 		}
 		const tr = e.target.closest("tr[data-id]");
 		if (tr && !e.target.closest("a")) location.hash = tr.dataset.href || href("item", tr.dataset.id);
 	};
+}
+
+// ---------------------------------------------------------------------------
+// Category tree (Browse, Top Sellers): class > subclass > slot, as the auction house has it
+// ---------------------------------------------------------------------------
+
+// Slots in the order the game lists them
+const SLOT_ORDER = [1, 2, 3, 16, 5, 20, 4, 19, 9, 10, 6, 7, 8, 11, 12, 21, 13, 22, 14, 17, 23, 15, 26, 25, 24, 28, 18];
+const slotRank = slot => (SLOT_ORDER.indexOf(+slot) + 1) || 99;
+const inCategory = (it, f) => (f.c === "" || String(it.c) === f.c) && (f.s === "" || String(it.s) === f.s) && (f.sl === "" || String(it.slot) === f.sl);
+
+// f: {c, s, sl} as strings ("" = any)
+function categoryTree(pool, f) {
+	const counts = {};
+	for (const it of pool) {
+		for (const k of [it.c, `${it.c}:${it.s}`, `${it.c}:${it.s}:${it.slot}`]) counts[k] = (counts[k] || 0) + 1;
+	}
+	let cats = `<a data-c="" class="${f.c === "" ? "on" : ""}">All Items<span class="count">${pool.length}</span></a>`;
+	for (const c of CLASS_ORDER) {
+		if (!counts[c]) continue;
+		cats += `<a data-c="${c}" class="${String(c) === f.c && f.s === "" ? "on" : ""}">${esc(S.items.classes[c] || "Unknown")}<span class="count">${counts[c]}</span></a>`;
+		if (String(c) !== f.c) continue;
+		const subs = Object.keys(S.items.subclasses).filter(k => k.startsWith(c + ":") && counts[k])
+			.sort((a, b) => S.items.subclasses[a].localeCompare(S.items.subclasses[b]));
+		for (const k of subs) {
+			const s = k.split(":")[1];
+			cats += `<a class="sub ${f.s === s && f.sl === "" ? "on" : ""}" data-c="${c}" data-s="${s}">${esc(S.items.subclasses[k])}<span class="count">${counts[k]}</span></a>`;
+			if (f.s !== s) continue;
+			// the slots of the open subclass, when it has more than one (Leather > Feet, One-Handed Swords > Main Hand)
+			const slots = Object.keys(counts).filter(x => x.startsWith(k + ":")).map(x => x.split(":")[2])
+				.filter(sl => +sl && S.items.slots[sl]).sort((a, b) => slotRank(a) - slotRank(b));
+			if (slots.length < 2) continue;
+			for (const sl of slots)
+				cats += `<a class="sub2 ${f.sl === sl ? "on" : ""}" data-c="${c}" data-s="${s}" data-sl="${sl}">${esc(S.items.slots[sl])}<span class="count">${counts[`${k}:${sl}`]}</span></a>`;
+		}
+	}
+	return cats;
 }
 
 // ---------------------------------------------------------------------------
@@ -317,33 +445,17 @@ async function browse(el, params) {
 	if (params.get("sort")) { st.sort = params.get("sort"); st.dir = +params.get("dir") || -1; }
 	st.page = +params.get("page") || 0;
 	const f = {
-		q: params.get("q") || "", c: params.get("c") ?? "", s: params.get("s") ?? "",
+		q: params.get("q") || "", c: params.get("c") ?? "", s: params.get("s") ?? "", sl: params.get("sl") ?? "",
 		lmin: params.get("lmin") || "", lmax: params.get("lmax") || "", imin: params.get("imin") || "", imax: params.get("imax") || "", qmin: params.get("qmin") || "",
 		pmin: params.get("pmin") || "", pmax: params.get("pmax") || "", now: params.get("now") === "1", prof: params.get("prof") || "",
+		re: params.get("re") === "1",
 	};
+	const stats = parseStatFilters(params.get("st"));
 	const profs = Object.keys(S.items.crafted || {});
 	// the profession filter narrows the category tree too, so its counts match
 	const pool = f.prof ? D.list.filter(it => craftedBy(it.id).includes(f.prof)) : D.list;
 
-	// category tree with counts
-	const counts = {};
-	for (const it of pool) {
-		counts[it.c] = (counts[it.c] || 0) + 1;
-		counts[`${it.c}:${it.s}`] = (counts[`${it.c}:${it.s}`] || 0) + 1;
-	}
-	let cats = `<a data-c="" class="${f.c === "" ? "on" : ""}">All Items<span class="count">${pool.length}</span></a>`;
-	for (const c of CLASS_ORDER) {
-		if (!counts[c]) continue;
-		cats += `<a data-c="${c}" class="${String(c) === f.c && f.s === "" ? "on" : ""}">${esc(S.items.classes[c] || "Unknown")}<span class="count">${counts[c]}</span></a>`;
-		if (String(c) === f.c) {
-			const subs = Object.keys(S.items.subclasses).filter(k => k.startsWith(c + ":") && counts[k])
-				.sort((a, b) => S.items.subclasses[a].localeCompare(S.items.subclasses[b]));
-			for (const k of subs) {
-				const s = k.split(":")[1];
-				cats += `<a class="sub ${f.s === s ? "on" : ""}" data-c="${c}" data-s="${s}">${esc(S.items.subclasses[k])}<span class="count">${counts[k]}</span></a>`;
-			}
-		}
-	}
+	const cats = categoryTree(pool, f);
 
 	el.innerHTML = `
 		<form class="filters" id="filters" autocomplete="off">
@@ -355,6 +467,7 @@ async function browse(el, params) {
 			<div class="f"><span>Price (gold)</span><div class="range"><input name="pmin" type="number" min="0" step="any" value="${esc(f.pmin)}"> - <input name="pmax" type="number" min="0" step="any" value="${esc(f.pmax)}"></div></div>
 			<div class="f"><label class="chk"><input name="now" type="checkbox" ${f.now ? "checked" : ""}> On the AH now</label></div>
 			<div class="f"><button type="button" class="btn" id="reset">Reset</button></div>
+			<div class="stat-filters" id="stats"></div>
 		</form>
 		<div class="browse">
 			<div class="cats box" id="cats">${cats}</div>
@@ -362,23 +475,55 @@ async function browse(el, params) {
 		</div>`;
 
 	const form = $("#filters", el);
+	const statBox = $("#stats", el);
+	const statOptions = sel => STATS.map(([g, l]) => `<optgroup label="${g}">${l.map(([k, n]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${n}</option>`).join("")}</optgroup>`).join("");
+	function renderStats() {
+		statBox.innerHTML = `<span class="lbl">Stats</span><div class="stat-list">${stats.map((r, i) => `<span class="stat-row" data-i="${i}">
+				<select data-k>${statOptions(r.k)}</select><select data-op>${Object.entries(STAT_OPS).map(([o, n]) => `<option value="${o}" ${o === r.op ? "selected" : ""}>${n}</option>`).join("")}</select><input data-v type="number" step="any" value="${esc(r.v)}" placeholder="0"><button type="button" class="btn small" data-del title="Remove this stat filter">\u2715</button></span>`).join("")}
+			<button type="button" class="btn small" id="add-stat">+ Stat</button>
+			${stats.length ? `<label class="chk" title="Random-enchantment gear (&quot;of the Monkey&quot;) has stats that vary per listing, so the site cannot tell whether it matches"><input name="re" type="checkbox" ${f.re ? "checked" : ""}> Include random enchants</label>` : ""}</div>`;
+	}
+	renderStats();
+	function readStats() {
+		for (const row of statBox.querySelectorAll(".stat-row")) {
+			const r = stats[+row.dataset.i];
+			r.k = $("[data-k]", row).value;
+			r.op = $("[data-op]", row).value;
+			r.v = $("[data-v]", row).value;
+		}
+	}
 	function apply() {
 		const qWords = f.q.toLowerCase().split(/\s+/).filter(Boolean);
 		const qmin = f.qmin === "" ? -1 : +f.qmin, pmin = f.pmin === "" ? null : f.pmin * 10000, pmax = f.pmax === "" ? null : f.pmax * 10000;
 		const lmin = f.lmin === "" ? null : +f.lmin, lmax = f.lmax === "" ? null : +f.lmax;
 		const imin = f.imin === "" ? null : +f.imin, imax = f.imax === "" ? null : +f.imax;
+		// stat filters with a value; random-enchant items only when asked for (their stats are unknown)
+		const active = stats.filter(r => r.v !== "" && isFinite(r.v));
+		const statsMatch = it => {
+			if (!active.length) return true;
+			const s = itemStats(it.id);
+			if (s?.re) return f.re;
+			return active.every(r => {
+				const v = s?.[r.k] ?? 0, want = +r.v;
+				return r.op === "ge" ? v >= want : r.op === "le" ? v <= want : v === want;
+			});
+		};
 		const res = pool.filter(it =>
-			(f.c === "" || String(it.c) === f.c) && (f.s === "" || String(it.s) === f.s) &&
+			inCategory(it, f) &&
 			(qmin < 0 || it.q >= qmin) && (!f.now || it.inScan) &&
 			(lmin == null || it.req >= lmin) && (lmax == null || it.req <= lmax) &&
 			(imin == null || it.ilvl >= imin) && (imax == null || it.ilvl <= imax) &&
 			(pmin == null || it.cur >= pmin) && (pmax == null || it.cur <= pmax) &&
-			(!qWords.length || String(it.id) === f.q.trim() || qWords.every(w => it.lname?.includes(w))));
-		list($("#results", el), "browse", res, ["item", "req", "ilvl", "av", "cur", "a7", "a30", "vs30", "wk", "de"], { onChange: sync });
+			(!qWords.length || String(it.id) === f.q.trim() || qWords.every(w => it.lname?.includes(w))) &&
+			statsMatch(it));
+		const shown = [...new Set(active.map(r => r.k))].slice(0, 4).map(statCol);
+		if (st.sort.startsWith("st_") && !shown.includes(st.sort)) Object.assign(st, { sort: "value", dir: -1 }); // its stat filter was removed
+		list($("#results", el), "browse", res, ["item", "req", "ilvl", ...shown, "av", "cur", "a7", "a30", "vs30", "wk", "de"], { onChange: sync });
 	}
 	function sync() {
 		const p = new URLSearchParams();
-		for (const [k, v] of Object.entries(f)) if (v !== "" && v !== false) p.set(k, v === true ? "1" : v);
+		for (const [k, v] of Object.entries(f)) if (v !== "" && v !== false && !(k === "re" && !stats.length)) p.set(k, v === true ? "1" : v);
+		if (stats.length) p.set("st", statFiltersParam(stats));
 		if (st.sort !== "value" || st.dir !== -1) { p.set("sort", st.sort); p.set("dir", st.dir); }
 		if (st.page) p.set("page", st.page);
 		history.replaceState(null, "", href("browse", null, p));
@@ -388,6 +533,8 @@ async function browse(el, params) {
 		const fd = new FormData(form);
 		for (const k of ["q", "lmin", "lmax", "imin", "imax", "qmin", "pmin", "pmax"]) f[k] = fd.get(k) || "";
 		f.now = fd.get("now") === "on";
+		f.re = fd.get("re") === "on";
+		readStats();
 		if ((fd.get("prof") || "") !== f.prof) { // rebuild the category tree for the new profession
 			f.prof = fd.get("prof") || "";
 			clearTimeout(timer);
@@ -399,6 +546,20 @@ async function browse(el, params) {
 		timer = setTimeout(() => { st.page = 0; sync(); apply(); }, 120);
 	};
 	form.onsubmit = e => e.preventDefault();
+	statBox.onclick = e => {
+		const add = e.target.closest("#add-stat"), del = e.target.closest("[data-del]");
+		if (!add && !del) return;
+		readStats();
+		if (add) {
+			const used = new Set(stats.map(r => r.k));
+			stats.push({ k: ["agi", "str", "sta", "int", "spi"].find(k => !used.has(k)) || "armor", op: "ge", v: "" });
+		} else stats.splice(+del.closest(".stat-row").dataset.i, 1);
+		renderStats();
+		if (add) [...statBox.querySelectorAll("[data-v]")].pop()?.focus();
+		st.page = 0;
+		sync();
+		apply();
+	};
 	$("#reset", el).onclick = () => {
 		delete S.lists.browse;
 		history.replaceState(null, "", href("browse"));
@@ -409,6 +570,7 @@ async function browse(el, params) {
 		if (!a) return;
 		f.c = a.dataset.c;
 		f.s = a.dataset.s ?? "";
+		f.sl = a.dataset.sl ?? "";
 		st.page = 0;
 		sync();
 		browse(el, new URLSearchParams(location.hash.split("?")[1] || ""));
@@ -432,31 +594,13 @@ async function topSellers(el, params) {
 	if (params.get("sort")) { st.sort = params.get("sort"); st.dir = +params.get("dir") || -1; }
 	st.page = +params.get("page") || 0;
 	const f = {
-		q: params.get("q") || "", c: params.get("c") ?? "", s: params.get("s") ?? "",
+		q: params.get("q") || "", c: params.get("c") ?? "", s: params.get("s") ?? "", sl: params.get("sl") ?? "",
 		lmin: params.get("lmin") || "", lmax: params.get("lmax") || "", imin: params.get("imin") || "", imax: params.get("imax") || "", qmin: params.get("qmin") || "",
 		all: params.get("all") === "1",
 	};
 	const base = D.list.filter(it => f.all || sellsAny(it));
 
-	// category tree with counts, as on Browse
-	const counts = {};
-	for (const it of base) {
-		counts[it.c] = (counts[it.c] || 0) + 1;
-		counts[`${it.c}:${it.s}`] = (counts[`${it.c}:${it.s}`] || 0) + 1;
-	}
-	let cats = `<a data-c="" class="${f.c === "" ? "on" : ""}">All Items<span class="count">${base.length}</span></a>`;
-	for (const c of CLASS_ORDER) {
-		if (!counts[c]) continue;
-		cats += `<a data-c="${c}" class="${String(c) === f.c && f.s === "" ? "on" : ""}">${esc(S.items.classes[c] || "Unknown")}<span class="count">${counts[c]}</span></a>`;
-		if (String(c) === f.c) {
-			const subs = Object.keys(S.items.subclasses).filter(k => k.startsWith(c + ":") && counts[k])
-				.sort((a, b) => S.items.subclasses[a].localeCompare(S.items.subclasses[b]));
-			for (const k of subs) {
-				const s = k.split(":")[1];
-				cats += `<a class="sub ${f.s === s ? "on" : ""}" data-c="${c}" data-s="${s}">${esc(S.items.subclasses[k])}<span class="count">${counts[k]}</span></a>`;
-			}
-		}
-	}
+	const cats = categoryTree(base, f);
 
 	el.innerHTML = `
 		<form class="filters" id="filters" autocomplete="off">
@@ -482,7 +626,7 @@ async function topSellers(el, params) {
 		const lmin = f.lmin === "" ? null : +f.lmin, lmax = f.lmax === "" ? null : +f.lmax;
 		const imin = f.imin === "" ? null : +f.imin, imax = f.imax === "" ? null : +f.imax;
 		const res = base.filter(it =>
-			(f.c === "" || String(it.c) === f.c) && (f.s === "" || String(it.s) === f.s) &&
+			inCategory(it, f) &&
 			(qmin < 0 || it.q >= qmin) &&
 			(lmin == null || it.req >= lmin) && (lmax == null || it.req <= lmax) &&
 			(imin == null || it.ilvl >= imin) && (imax == null || it.ilvl <= imax) &&
@@ -523,6 +667,7 @@ async function topSellers(el, params) {
 		if (!a) return;
 		f.c = a.dataset.c;
 		f.s = a.dataset.s ?? "";
+		f.sl = a.dataset.sl ?? "";
 		st.page = 0;
 		sync();
 		topSellers(el, new URLSearchParams(location.hash.split("?")[1] || ""));
@@ -602,8 +747,10 @@ async function itemView(el, params, arg, token) {
 	const sub = [it.ilvl ? `Item Level ${it.ilvl}` : "", it.req ? `Requires Level ${it.req}` : "", [className(it), subName(it)].filter(Boolean).join(" &rsaquo; "), S.items.slots[it.slot] || ""].filter(Boolean).join(" &middot; ");
 
 	if (it.missing) {
-		el.innerHTML = `<div class="item-head">${icon(it, "big")}<div><h1 class="q${it.q}">${esc(it.name)}</h1><div class="sub">${sub}</div></div></div>
-			<div class="box">This item has never been seen on the ${esc(S.realm.name)} auction house.</div>`;
+		el.innerHTML = `<div class="item-head">${icon(it, "big")}<div><h1 class="q${it.q} iname">${copyBtn(it.name)}${esc(it.name)}</h1><div class="sub">${sub}</div></div></div>
+			<div class="box">${hiding()
+				? `This item has not been seen on the ${esc(S.realm.name)} auction house outside the hidden ${esc(S.realm.hide.label)} (${periodText(S.realm.hide)}).`
+				: `This item has never been seen on the ${esc(S.realm.name)} auction house.`}</div>`;
 		return;
 	}
 
@@ -625,7 +772,7 @@ async function itemView(el, params, arg, token) {
 	el.innerHTML = `
 		<div class="item-head">
 			${icon(it, "big")}
-			<div><h1 class="q${it.q} iname">${esc(it.name)}</h1><div class="sub">${sub}</div></div>
+			<div><h1 class="q${it.q} iname">${copyBtn(it.name)}${esc(it.name)}</h1><div class="sub">${sub}</div></div>
 			<div class="links">
 				<a class="btn" href="https://www.wowhead.com/forever/item=${id}" target="_blank" rel="noopener">Wowhead</a>
 				<a class="btn" href="javascript:history.back()">Back</a>
@@ -822,7 +969,8 @@ async function snapshot(by, key) {
 
 async function market(el, params, arg, token) {
 	const D = S.data[S.realm.slug];
-	const M = S.market[S.realm.slug] || (S.market[S.realm.slug] = await getJSON(`${S.realm.slug}/market.json`));
+	const mk = S.realm.slug + variant();
+	const M = S.market[mk] || (S.market[mk] = await getJSON(`${S.realm.slug}/market${variant()}.json`));
 	if (token !== routeToken) return;
 	const days = M.days.map(([d, items, listings, value, index, classes]) => ({ key: d, items, listings, value, index, classes }));
 	const scans = (M.scans || []).map(([t, items, listings, auctions, value, index]) => ({ key: t, items, listings, auctions, value, index }));
@@ -1026,163 +1174,7 @@ async function compare(box, by, from, to, when, token) {
 }
 
 // ---------------------------------------------------------------------------
-// Sellers: who lists what (from the auction lists of full scans)
-// ---------------------------------------------------------------------------
-
-// Which sel/<n>.json a seller is in (same as seller_shard in export.py)
-function sellerShard(name) {
-	let h = 0;
-	for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 1000003;
-	return h % S.meta.shards;
-}
-function loadSellers() {
-	const slug = S.realm.slug;
-	return load("sellers:" + slug, async () => {
-		const d = await getJSON(`${slug}/sellers.json`);
-		const rows = d.rows.map(r => Object.fromEntries(d.cols.map((c, i) => [c, r[i]])));
-		rows.forEach(r => (r.id = r.name));
-		return { rows, byName: new Map(rows.map(r => [r.name, r])), lists: d.lists || [] };
-	});
-}
-async function sellerDetail(name) {
-	const key = `${S.realm.slug}/${sellerShard(name)}`;
-	const shard = await load("sel:" + key, () => getJSON(`${S.realm.slug}/sel/${sellerShard(name)}.json`));
-	return shard[name];
-}
-
-Object.assign(COLS, {
-	sName: { label: "Seller", sort: r => r.name, cls: "item", fmt: r => sellerLink(r.name) },
-	sAuctions: { label: "Auctions", title: "Auctions in the latest scan", sort: r => r.auctions, cls: "r", fmt: r => num(r.auctions) },
-	sValue: { label: "Listed Value", title: "Buyout value of their auctions in the latest scan", sort: r => r.value, cls: "r", fmt: r => money(r.value) },
-	sItems: { label: "Items", title: "Different items in the latest scan", sort: r => r.items, cls: "r", fmt: r => num(r.items) },
-	sSold: { label: "Sales 30d", title: "Estimated value sold in the last 30 days", sort: r => r.soldValue30, cls: "r", fmt: r => money(r.soldValue30) },
-	sScans: { label: "Scans", title: "Scans (and seller scans) they had auctions in", sort: r => r.scans, cls: "r", fmt: r => num(r.scans) },
-	sLast: { label: "Last Seen", sort: r => r.last, cls: "r", fmt: r => (r.last ? timeAgo(r.last) : num(null)) },
-	aQty: { label: "Qty", sort: r => r.qty, cls: "r", fmt: r => r.qty },
-	aEach: { label: "Each", sort: r => r.each, cls: "r", fmt: r => money(r.each) },
-	aBuyout: { label: "Buyout", sort: r => r.buyout, cls: "r", fmt: r => (r.buyout ? money(r.buyout) : num(null)) },
-	aBid: { label: "Bid", sort: r => r.bid, cls: "r", fmt: r => (r.bid ? money(r.bid) : num(null)) },
-	aLeft: { label: "Time Left", sort: r => r.tl, cls: "", fmt: r => timeLeft(r.tl) },
-	iSeen: { label: "Scans", title: "Scans this seller listed it in", sort: r => r.timesSeen, cls: "r", fmt: r => num(r.timesSeen) },
-	iLast: { label: "Last Listed", sort: r => r.lastT, cls: "r", fmt: r => timeAgo(r.lastT) },
-	iPrice: { label: "Their Price", title: "Their last price per item", sort: r => r.lastUnit, cls: "r", fmt: r => money(r.lastUnit) },
-});
-Object.assign(COL_WIDTHS, { sName: 0, sAuctions: 84, sItems: 64, sScans: 64, sLast: 96, aQty: 52, aLeft: 90, iSeen: 64, iLast: 104 });
-for (const c of ["sValue", "sSold", "aEach", "aBuyout", "aBid", "iPrice"]) MONEY_COLS.add(c);
-
-const NO_SELLERS = `<p class="note" style="margin:0">Sellers come from the AuctionhouseSync addon. On the modern auction house the full scan does not include other players' names: click <b>Scan Sellers</b> next to the Full Scan button (or <b>/ahsync sellers</b>). It searches every item one by one, which takes a while, then click <b>Reload &amp; Upload</b>.</p>`;
-
-async function sellers(el, params) {
-	const D = await loadSellers();
-	const card = (lbl, val, delta = "") => `<div class="card box"><div class="lbl">${lbl}</div><div class="val">${val}</div><div class="delta">${delta}</div></div>`;
-	if (!D.rows.length) {
-		el.innerHTML = `<h2>Sellers</h2><div class="box"><h3>No sellers yet</h3>${NO_SELLERS}</div>`;
-		return;
-	}
-	const active = D.rows.filter(r => r.auctions > 0);
-	const sum = (xs, f) => xs.reduce((s, r) => s + (f(r) || 0), 0);
-	const totalValue = sum(active, r => r.value) || 1;
-	const byValue = active.slice().sort((a, b) => b.value - a.value);
-	const top10 = sum(byValue.slice(0, 10), r => r.value);
-	const withSales = D.rows.some(r => r.soldValue30 > 0);
-	el.innerHTML = `<h2>Sellers</h2>
-		<div class="cards" style="margin-bottom:16px">
-			${card("Sellers Now", num(active.length), `${num(D.rows.length)} <span class="muted">seen in all</span>`)}
-			${card("Auctions Now", num(sum(active, r => r.auctions)), `<span class="muted">by</span> ${num(active.length)} <span class="muted">sellers</span>`)}
-			${card("Listed Value", money(totalValue), `<span class="muted">avg</span> ${money(totalValue / (active.length || 1))} <span class="muted">per seller</span>`)}
-			${card("Top 10 Share", `${(top10 / totalValue * 100).toFixed(0)}%`, `<span class="muted">of the listed value</span>`)}
-			${byValue[0] ? card("Biggest Seller", `<span style="font-size:15px">${sellerLink(byValue[0].name)}</span>`, `${money(byValue[0].value)} <span class="muted">listed</span>`) : ""}
-		</div>
-		<div class="toolbar"><label>Find <input id="s-q" type="search" placeholder="Seller name" value="${esc(params.get("q") || "")}"></label>
-			<label class="chk"><input type="checkbox" id="s-now" ${params.get("all") ? "" : "checked"}> Only sellers in the latest scan</label><span class="grow"></span></div>
-		<div id="s-list"></div>
-		<p class="note">Listed value leaves out joke prices. On the modern auction house the sellers come from the addon's seller scan (Scan Sellers), which searches every item one by one; a stack shared by several sellers is split evenly between them.</p>`;
-	const render = reset => {
-		const q = $("#s-q", el).value.trim().toLowerCase();
-		const rows = D.rows.filter(r => (!$("#s-now", el).checked || r.auctions > 0) && (!q || r.name.toLowerCase().includes(q)));
-		list($("#s-list", el), "sellers", rows, ["sName", "sAuctions", "sItems", "sValue", ...(withSales ? ["sSold"] : []), "sScans", "sLast"],
-			{ sort: "sValue", resetPage: reset, rowHref: r => href("seller", r.name), empty: "No sellers match." });
-	};
-	$("#s-q", el).oninput = () => render(true);
-	$("#s-now", el).onchange = () => render(true);
-	render();
-}
-
-async function sellerView(el, params, arg, token) {
-	const name = arg || "";
-	const [D, info] = await Promise.all([loadSellers(), sellerDetail(name).catch(() => null)]);
-	if (token !== routeToken) return;
-	const R = S.data[S.realm.slug];
-	const row = D.byName.get(name);
-	if (!row || !info) {
-		el.innerHTML = `<div class="box">No seller called <b>${esc(name)}</b> has been seen on the ${esc(S.realm.name)} auction house.</div>`;
-		return;
-	}
-	const item = id => R.byId.get(id) || { id, ...itemMeta(id) };
-	const now = info.now.map(([id, qty, buyout, tl, bid]) => ({ ...item(id), qty, buyout, tl, bid, each: buyout ? Math.ceil(buyout / qty) : null }));
-	const items = info.items.map(([id, timesSeen, lastT, lastUnit]) => ({ ...item(id), timesSeen, lastT, lastUnit }));
-	const hist = info.hist.map(([t, auctions, value]) => ({ t, auctions, value }));
-	const sales = info.sales.map(([d, units, value, bought]) => ({ d, units, value, bought }));
-	const card = (lbl, val, delta = "") => `<div class="card box"><div class="lbl">${lbl}</div><div class="val">${val}</div><div class="delta">${delta}</div></div>`;
-	// what they list now, per category
-	const cats = {};
-	for (const a of now) {
-		const c = cats[a.c] || (cats[a.c] = { c: a.c, n: 0, value: 0 });
-		c.n++;
-		c.value += a.buyout || a.bid || 0;
-	}
-	const catRows = Object.values(cats).sort((a, b) => b.value - a.value);
-	const catTotal = catRows.reduce((s, r) => s + r.value, 0) || 1;
-	el.innerHTML = `
-		<div class="item-head">
-			<span class="ic big q1"><img src="icons/inv_misc_coin_01.jpg" alt=""></span>
-			<div><h1 class="seller-name">${esc(name)}</h1><div class="sub">Seller on ${esc(S.realm.name)} &middot; first seen ${timeLong(row.first)} &middot; last seen ${timeAgo(row.last)}</div></div>
-			<div class="links"><a class="btn" href="${href("sellers")}">All Sellers</a><a class="btn" href="javascript:history.back()">Back</a></div>
-		</div>
-		<div class="cards" style="margin-bottom:16px">
-			${card("Auctions Now", num(row.auctions), `${num(row.items)} <span class="muted">different items</span>`)}
-			${card("Listed Value", money(row.value), `<span class="muted">in the latest scan</span>`)}
-			${row.soldValue30 > 0 ? card("Est. Sales (30d)", money(row.soldValue30), `${num(row.sold30)} <span class="muted">items sold</span>`) : ""}
-			${card("Seen In", `${num(row.scans)} <span class="muted" style="font-size:13px">scans</span>`, `${num(row.itemsEver)} <span class="muted">items listed in all</span>`)}
-		</div>
-		<div class="grid2" style="margin-bottom:14px">
-			${hist.length ? `<div class="box"><h3>Auctions per Scan</h3><div class="chart short" id="sv-hist"></div><p class="note">Bars: auctions. Line: their listed value. Per full scan, or per seller scan on the modern auction house.</p></div>` : ""}
-			${sales.length ? `<div class="box"><h3>Estimated Sales per Day</h3><div class="chart short" id="sv-sales"></div><p class="note">${SALES_NOTE}</p></div>` : ""}
-		</div>
-		<div class="box" style="margin-bottom:14px"><h3>Current Auctions</h3>${now.length ? `<div id="sv-now"></div>` : `<p class="note" style="margin:0">None in the latest scan.</p>`}</div>
-		<div class="grid2">
-			<div class="box"><h3>Items They List</h3><div id="sv-items"></div><p class="note">Every item seen in their auctions, how many scans it was in and their last price.</p></div>
-			<div class="box"><h3>What They Sell Now</h3>${catRows.length ? `<table class="list"><thead><tr><th class="nosort">Category</th><th class="r nosort">Auctions</th><th class="r nosort">Value</th><th class="nosort">Share</th></tr></thead><tbody>
-				${catRows.map(r => `<tr><td>${esc(S.items.classes[r.c] || "Unknown")}</td><td class="r">${num(r.n)}</td><td class="r">${money(r.value)}</td><td class="bar-cell"><span class="b" style="width:${(r.value / catTotal * 100).toFixed(1)}%"></span><span>${(r.value / catTotal * 100).toFixed(1)}%</span></td></tr>`).join("")}
-				</tbody></table>` : `<p class="note" style="margin:0">Nothing listed in the latest scan.</p>`}</div>
-		</div>`;
-	if (hist.length) {
-		chart($("#sv-hist", el), {
-			x: hist.map(p => p.t), unit: 3600, xLabel: timeLabel, xLong: timeLong, labelWidth: 96,
-			series: [
-				{ type: "bar", values: hist.map(p => p.auctions), color: "rgba(90,140,255,.45)", name: "Auctions", fmt: v => Math.round(v).toLocaleString() },
-				{ type: "line", values: hist.map(p => p.value), color: "#ffd100", width: 2, dots: true, axis: "right", name: "Listed value", fmt: moneyText },
-			],
-			yFmt: v => Math.round(v).toLocaleString(), y2Fmt: moneyText,
-		});
-	}
-	if (sales.length) {
-		chart($("#sv-sales", el), {
-			x: sales.map(p => p.d),
-			series: [
-				{ type: "bar", values: sales.map(p => p.value), color: "rgba(255,209,0,.55)", name: "Sold for", fmt: moneyText },
-				{ type: "line", values: sales.map(p => p.units), color: "#1eff00", width: 2, dots: true, axis: "right", name: "Items sold", fmt: v => v.toFixed(1) },
-			],
-			yFmt: moneyText, y2Fmt: v => v.toFixed(0),
-		});
-	}
-	if (now.length) list($("#sv-now", el), "sv-now", now, ["item", "aQty", "aEach", "aBuyout", "aBid", "aLeft"], { sort: "aBuyout", resetPage: true });
-	list($("#sv-items", el), "sv-items", items, ["item", "iSeen", "iLast", "iPrice"], { sort: "iSeen", resetPage: true, pageSize: 15 });
-}
-
-
-// ---------------------------------------------------------------------------
-// Deals, disenchant, vendor flips, my auctions
+// Disenchant
 // ---------------------------------------------------------------------------
 
 function settings(el, key, fields, render) {
@@ -1197,19 +1189,6 @@ function settings(el, key, fields, render) {
 		render(saved, true);
 	};
 	render(saved);
-}
-
-async function deals(el) {
-	const D = S.data[S.realm.slug];
-	el.innerHTML = `<h2>Deals</h2><p class="note" style="margin-bottom:12px">Items on the auction house right now, priced below their 30 day average.</p><div class="toolbar"></div><div id="res"></div>`;
-	settings(el, "deals", [
-		{ k: "disc", label: "Min discount %", v: 20 },
-		{ k: "minavg", label: "Min 30d avg (gold)", v: 0.5 },
-		{ k: "seen", label: "Min days seen", v: 3 },
-	], (f, reset) => {
-		const res = D.list.filter(it => it.inScan && it.vs30 != null && -it.vs30 >= f.disc && it.a30 >= f.minavg * 10000 && it.seen >= f.seen);
-		list($("#res", el), "deals", res, ["item", "cur", "a30", "discount", "gain", "av", "seen", "vol"], { sort: "gain", resetPage: reset, empty: "No deals with these settings." });
-	});
 }
 
 async function disenchant(el, params, arg, token) {
@@ -1250,81 +1229,18 @@ async function disenchant(el, params, arg, token) {
 	$("#brackets", el).innerHTML = `<div class="tbl-wrap" style="max-height:420px;overflow:auto"><table class="list"><thead><tr><th class="nosort">Quality</th><th class="r nosort">iLvl</th><th class="nosort">Drops</th><th class="r nosort">Value</th></tr></thead><tbody>${brackets.join("")}</tbody></table></div>`;
 }
 
-async function flips(el) {
-	const D = S.data[S.realm.slug];
-	el.innerHTML = `<h2>Vendor Flips</h2><p class="note" style="margin-bottom:12px">Items listed for less than a vendor pays for them: buy them out and sell them to any vendor.</p><div class="toolbar"></div><div id="res"></div>
-		<h2 style="margin-top:24px">Vendor Items Above Vendor Price</h2><p class="note" style="margin-bottom:12px">Items a vendor sells, listed on the auction house for more than the vendor asks.</p><div id="res2"></div>`;
-	settings(el, "flips", [{ k: "minp", label: "Min profit (copper)", v: 1 }], (f, reset) => {
-		list($("#res", el), "flips", D.list.filter(it => it.flip != null && it.flip >= f.minp), ["item", "cur", "sell", "flip", "av"], { sort: "flip", resetPage: reset, empty: "No vendor flips in the latest scan." });
-	});
-	COLS.buy = { label: "Vendor Price", sort: it => it.buy, cls: "r", fmt: it => money(it.buy) };
-	COLS.markup = { label: "Markup", sort: it => it.cur / it.buy, cls: "r", fmt: it => pct((it.cur / it.buy - 1) * 100) };
-	list($("#res2", el), "vbuy", D.list.filter(it => it.inScan && it.buy && it.cur > it.buy), ["item", "buy", "cur", "markup", "av"], { sort: "markup" });
-}
-
 // ---------------------------------------------------------------------------
-// Vendor recipes: recipes an NPC sells, compared with their auction price
+// Vendors that sell an item (vendors.json, recipes only), for the item pages
 // ---------------------------------------------------------------------------
 
 function loadVendors() {
 	return load("vendors", async () => (S.vendors = await getJSON("vendors.json")));
 }
-// Neutral vendors (friendly to neither in the data) sell to both factions.
-const sellsTo = (n, fac) => (fac === "A" ? n.a || !n.h : fac === "H" ? n.h || !n.a : true);
 function vendorList(npcs) {
 	return npcs.map(n => `<div class="vendor"><span class="money" style="float:right">${money(n.cost)}</span>
 		<b>${esc(n.name)}</b> ${n.a && !n.h ? `<span class="pill ally">Alliance</span>` : n.h && !n.a ? `<span class="pill horde">Horde</span>` : ""}
 		${n.stock > 0 ? `<span class="pill limited" title="The vendor only has ${n.stock} at a time, restocking over time">Limited ${n.stock}</span>` : ""}
 		<div class="muted">${esc([n.tag, n.zone].filter(Boolean).join(" · "))}</div></div>`).join("");
-}
-
-async function recipes(el, params, arg, token) {
-	await loadVendors();
-	if (token !== routeToken) return;
-	const D = S.data[S.realm.slug];
-	const f = S.lists["recipes:f"] || (S.lists["recipes:f"] = { fac: "", prof: "", now: true, limited: false });
-	const all = Object.keys(S.vendors).map(Number).filter(id => D.byId.has(id)).map(id => D.byId.get(id));
-	const profs = [...new Set(all.map(subName))].filter(Boolean).sort();
-	el.innerHTML = `<h2>Vendor Recipes</h2>
-		<p class="note" style="margin-bottom:12px">Recipes a vendor sells that also show up on the auction house. A positive difference means the auction house asks more than the vendor: buy from the vendor (and resell). Negative means the auction house is the cheaper place to buy.</p>
-		<div class="toolbar">
-			<label>Faction <select data-k="fac"><option value="">Both</option><option value="A">Alliance</option><option value="H">Horde</option></select></label>
-			<label>Profession <select data-k="prof"><option value="">All</option>${profs.map(p => `<option>${esc(p)}</option>`).join("")}</select></label>
-			<label class="chk"><input type="checkbox" data-k="now"> On the AH now</label>
-			<label class="chk"><input type="checkbox" data-k="limited"> Limited stock only</label>
-		</div><div id="res"></div>`;
-	const bar = $(".toolbar", el);
-	for (const input of $$("[data-k]", bar)) {
-		if (input.type === "checkbox") input.checked = f[input.dataset.k];
-		else input.value = f[input.dataset.k];
-	}
-	COLS.prof = { label: "Profession", sort: it => subName(it), fmt: it => esc(subName(it)) };
-	COLS.vprice = { label: "Vendor", title: "Cheapest vendor price for the chosen faction", sort: it => it.vprice, cls: "r", fmt: it => money(it.vprice) };
-	COLS.vdiff = { label: "AH - Vendor", title: "Auction price minus vendor price", sort: it => it.cur - it.vprice, cls: "r", fmt: it => money(it.cur - it.vprice) };
-	COLS.vmargin = { label: "Margin", title: "Auction price compared to the vendor price", sort: it => it.cur / it.vprice, cls: "r", fmt: it => pct((it.cur / it.vprice - 1) * 100) };
-	const npcLine = n => `<span class="${n.a && !n.h ? "ally" : n.h && !n.a ? "horde" : ""}">${esc(n.name)}</span>${n.zone ? ` <span class="muted">(${esc(n.zone)})</span>` : ""}${n.stock > 0 ? ` <span class="pill limited">Limited</span>` : ""}`;
-	COLS.npcs = { label: "Sold By", sort: it => it.npcs[0]?.name || "", fmt: it => {
-		const more = it.npcs.length - 2;
-		const title = it.npcs.map(n => `${n.name}${n.zone ? ` (${n.zone})` : ""}`).join("\n");
-		return it.npcs.slice(0, 2).map(npcLine).join("<br>") + (more > 0 ? `<br><span class="muted" title="${esc(title)}">+${more} more</span>` : "");
-	} };
-	const render = reset => {
-		const rows = [];
-		for (const it of all) {
-			const npcs = S.vendors[it.id].filter(n => sellsTo(n, f.fac) && n.cost);
-			if (!npcs.length || (f.now && !it.inScan) || (f.prof && subName(it) !== f.prof) || (f.limited && !npcs.some(n => n.stock > 0))) continue;
-			npcs.sort((a, b) => a.cost - b.cost);
-			rows.push({ ...it, npcs, vprice: npcs[0].cost });
-		}
-		list($("#res", el), "recipes", rows, ["item", "prof", "vprice", "cur", "vdiff", "vmargin", "a30", "av", "npcs"], { sort: "vdiff", resetPage: reset, empty: "No vendor recipes match." });
-	};
-	bar.oninput = e => {
-		const k = e.target.dataset.k;
-		if (!k) return;
-		f[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
-		render(true);
-	};
-	render();
 }
 
 // ---------------------------------------------------------------------------
@@ -1627,6 +1543,34 @@ async function showTip(id, e) {
 	tip.innerHTML = html + lines;
 	placeTip(e);
 }
+// Copy buttons: in the capture phase, so a click never also opens the row's item page
+document.addEventListener("click", e => {
+	const b = e.target.closest("button.copy[data-copy]");
+	if (!b) return;
+	e.preventDefault();
+	e.stopPropagation();
+	const text = b.dataset.copy;
+	const done = ok => {
+		b.classList.add(ok ? "done" : "fail");
+		b.title = ok ? "Copied" : "Could not copy";
+		clearTimeout(b._t);
+		b._t = setTimeout(() => { b.classList.remove("done", "fail"); b.title = "Copy name"; }, 1200);
+	};
+	const fallback = () => { // older browsers, or a page not allowed the clipboard
+		const t = document.createElement("textarea");
+		t.value = text;
+		t.style.cssText = "position:fixed;opacity:0";
+		document.body.appendChild(t);
+		t.select();
+		let ok = false;
+		try { ok = document.execCommand("copy"); } catch {}
+		t.remove();
+		done(ok);
+	};
+	if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(() => done(true), fallback);
+	else fallback();
+}, true);
+
 if (matchMedia("(hover: hover)").matches) {
 	document.addEventListener("mouseover", e => {
 		const a = e.target.closest("[data-tip]");
@@ -1696,6 +1640,11 @@ function quickSearch() {
 		const { view, arg } = parseHash();
 		S.realm = S.meta.realms.find(r => r.slug === e.target.value);
 		location.hash = href(view, arg);
+	};
+	$("#hide-period input").onchange = e => {
+		S.hidePeriod = e.target.checked;
+		try { localStorage.setItem("hidePeriod", S.hidePeriod ? "1" : "0"); } catch { }
+		route();
 	};
 	quickSearch();
 	window.addEventListener("hashchange", route);

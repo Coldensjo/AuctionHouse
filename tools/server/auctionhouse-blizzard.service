@@ -1,0 +1,27 @@
+# Builds ah.patella.dev/blizzard/ from Blizzard's WoW: Forever auction house snapshots (tools/blizzard.py).
+# Started by auctionhouse-blizzard.timer; does nothing when there is no new snapshot.
+[Unit]
+Description=Auction house site from Blizzard's API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=auctionhouse
+Group=auctionhouse
+WorkingDirectory=/opt/auctionhouse
+Environment=AH_STATE=/var/lib/auctionhouse-blizzard/state
+Environment=AH_SITE=/var/lib/auctionhouse-blizzard/site
+Environment=PYTHONUNBUFFERED=1
+# the code follows GitHub's master (a failed pull keeps the code there is)
+ExecStartPre=-/usr/bin/git -C /opt/auctionhouse pull -q --ff-only
+ExecStart=/usr/bin/python3 tools/export.py --config /etc/auctionhouse/blizzard.json
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=1500M
+MemoryMax=2G
+TimeoutStartSec=50min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/auctionhouse /var/lib/auctionhouse-blizzard /var/www/auctionhouse-blizzard
+PrivateTmp=yes

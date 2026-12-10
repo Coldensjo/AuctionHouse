@@ -2,7 +2,7 @@
 permanent archive and builds the website.
 
 Usage:
-	python tools/export.py            export, then publish the site to GitHub Pages (if "push" is on in config.json)
+	python tools/export.py            export, then publish the site (if "push" is on in config.json)
 	python tools/export.py --no-push  export only (preview with: python -m http.server -d site)
 	python tools/sync.py              keep running and upload every time WoW saves new scan data
 
@@ -11,12 +11,12 @@ time. state/archive/<realm>/daily.json keeps the daily history forever; per-scan
 "scan_history_days" in state/archive/<realm>/scans/<day>.json and folded into the daily history.
 Full scans also carry every auction with its seller: see sales.py for the sellers and estimated sales.
 """
-import argparse, datetime, glob, json, os, re, shutil, statistics, sys, time
+import argparse, datetime, glob, hashlib, json, os, re, shutil, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import crafted, disenchant, luasv, publish, sales, wowhead
+import blizzard, crafted, disenchant, luasv, publish, sales, wowhead
 
 APP = os.path.join(ROOT, "docs") # the site's own files (html, js, css, fonts, images)
 SITE = publish.SITE # built site, also the gh-pages checkout
@@ -40,10 +40,15 @@ SCAN_DAY_0 = datetime.datetime(2020, 1, 1).timestamp() # Auctionator's day 0 (lo
 DEFAULT_CONFIG = {
 	"wow_path": "C:/Program Files (x86)/World of Warcraft/_classic_beta_",
 	"site_title": "Auction House",
+	# git remote the site is pushed to (gh-pages branch); empty: this repository's origin (GitHub Pages)
+	"publish_remote": "",
 	"realm_aliases": {},
 	"hide_realms": [],
 	"realm_order": ["PvE", "PvP", "RP", "Hardcore"],
 	"scan_history_days": 45,
+	# A period the site can hide (a button, on by default): its scans are left out of every statistic.
+	# {"from": "2026-11-05", "to": "2026-11-15", "label": "first week"}, both days included; empty: no button.
+	"hideable_period": {},
 	"check_interval_seconds": 10,
 	# Joke listings (an item worth nothing put up for millions) are left out of all statistics.
 	"troll_filter": {
@@ -56,6 +61,12 @@ DEFAULT_CONFIG = {
 		"item_max_gold": {}, # per item ID, e.g. {"19019": 2000}: anything above is ignored
 	},
 	"push": True,
+	# "wow": the game's saved variables on this PC. "blizzard": Blizzard's API (blizzard.py), on the web server.
+	"source": "wow",
+	# Days of history to keep at all (daily history and sales too); 0: forever. Blizzard's API terms ask for 30.
+	"history_days": 0,
+	# After building, copy the site into this folder (the web root); empty: leave it in site/
+	"deploy_dir": "",
 }
 
 def load_json(path, default):
@@ -75,11 +86,14 @@ def save_json(path, data, pretty=False):
 			json.dump(data, f, separators=(",", ":"), ensure_ascii=False)
 	os.replace(tmp, path)
 
-def load_config():
-	path = os.path.join(ROOT, "config.json")
+def load_config(path=None):
+	"""config.json, or the file `path` (AH_CONFIG) for another build such as the server's Blizzard site."""
+	path = path or os.environ.get("AH_CONFIG")
+	own = not path
+	path = path or os.path.join(ROOT, "config.json")
 	cfg = dict(DEFAULT_CONFIG)
 	cfg.update(load_json(path, {}))
-	if set(cfg) - set(load_json(path, {})): # write new settings with their defaults
+	if own and set(cfg) - set(load_json(path, {})): # write new settings with their defaults
 		save_json(path, cfg, pretty=True)
 	return cfg
 
@@ -200,6 +214,11 @@ class Realm:
 		self.dir = os.path.join(ARCHIVE, slug(name))
 		self.daily = load_json(os.path.join(self.dir, "daily.json"), {"realm": name, "items": {}})
 		self.items = self.daily["items"]
+		# Auctionator keeps random-enchant gear per suffix too ("gr:<itemID>:<suffix>"): kept apart, so that
+		# self.items only has item IDs
+		self.suffixes = self.daily.setdefault("suffixes", {})
+		for key in [k for k in self.items if not k.isdigit()]:
+			self.suffixes[key] = self.items.pop(key)
 		self.scans = {} # day -> {str(t): {"full", "faction", "items"}}
 		for path in glob.glob(os.path.join(self.dir, "scans", "*.json")):
 			self.scans[int(os.path.basename(path)[:-5])] = load_json(path, {})
@@ -243,7 +262,7 @@ class Realm:
 			h, l, a = day_dict(rec.get("h")), day_dict(rec.get("l")), day_dict(rec.get("a"))
 			if not h:
 				continue
-			entry = self.items.setdefault(str(key), {"m": 0, "md": 0, "d": {}})
+			entry = (self.items if str(key).isdigit() else self.suffixes).setdefault(str(key), {"m": 0, "md": 0, "d": {}})
 			for day, high in h.items():
 				if str(key) in scanned.get(int(day), ()):
 					continue
@@ -313,6 +332,26 @@ class Realm:
 				rec = self.items[item_id]["d"].get(str(day))
 				if rec:
 					rec[3:] = [round(total / n), n]
+
+	def trim(self, days):
+		"""Forgets everything older than `days` (daily history, estimated sales), for "history_days"."""
+		today = max((e["md"] for e in self.items.values()), default=0)
+		cut = today - days
+		for table in (self.items, self.suffixes):
+			for key in list(table):
+				e = table[key]
+				e["d"] = {d: v for d, v in e["d"].items() if int(d) > cut}
+				if not e["d"]:
+					del table[key]
+		S = self.store.sales
+		for k in ("days", "cover"):
+			S[k] = {d: v for d, v in S[k].items() if int(d) > cut}
+		S["pairs"] = {k: v for k, v in S["pairs"].items() if scan_day(v[2]) > cut}
+		for seller in list(S["sellers"]):
+			S["sellers"][seller] = {d: v for d, v in S["sellers"][seller].items() if int(d) > cut}
+			if not S["sellers"][seller]:
+				del S["sellers"][seller]
+		self.store.dirty = True
 
 	def save(self, keep_days):
 		today = max((e["md"] for e in self.items.values()), default=0)
@@ -460,133 +499,197 @@ def blank_stats(entry):
 		"n": None, "med": None, "pts": 0,
 	}
 
-def seller_shard(name):
-	"""Which sel/<n>.json a seller is in (the site computes the same)."""
-	h = 0
-	for ch in name:
-		h = (h * 31 + ord(ch)) % 1000003
-	return h % SHARDS
+def hide_period(cfg):
+	"""The configured period the site can hide, as Auctionator days {from, to, label}, or None."""
+	h = cfg.get("hideable_period") or {}
+	if not h.get("from") or not h.get("to"):
+		return None
+	day = lambda s: scan_day(datetime.datetime.strptime(s, "%Y-%m-%d").timestamp() + 43200) # noon: no DST edge
+	return {"from": day(h["from"]), "to": day(h["to"]), "label": h.get("label") or f"{h['from']} to {h['to']}"}
 
-def build_realm(realm, items, buckets, auctionator_scan, tcfg):
-	"""Writes site/data/<realm>/ and returns the realm summary for realms.json."""
+def without_days(entry, keep):
+	"""An archive entry with only the days keep(day) accepts; the latest listing moves back when its day is left out."""
+	d = {k: v for k, v in entry["d"].items() if keep(int(k))}
+	if not d or keep(entry["md"]):
+		return dict(entry, d=d)
+	md = max(int(k) for k in d)
+	return {"m": d[str(md)][0], "md": md, "d": d}
+
+def build_realm(realm, items, buckets, auctionator_scan, tcfg, hide=None):
+	"""Writes site/data/<realm>/ and returns the realm summary for realms.json.
+	hide: a period {from, to, label} (days) the site can leave out; its statistics go to index-x.json and market-x.json."""
 	arc = realm.items
 	today = max((e["md"] for e in arc.values()), default=0)
 	out = os.path.join(DATA, slug(realm.name))
 	if os.path.isdir(out):
 		shutil.rmtree(out)
 
-	scans = realm.scan_list()
-	points = {}
-	for t, _, scan_items in scans:
-		for item_id, (low, qty, n, med) in scan_items.items():
-			points.setdefault(item_id, []).append((t, low, qty, n, med))
-	full = [s for s in scans if s[1]]
-	latest_full = full[-1] if full and scan_day(full[-1][0]) == today else None
-
-	# Statistics only use cleaned data (joke listings removed); the archive keeps everything.
-	clean, ignored, trolls = {}, {}, {}
-	stats = {}
-	for i, e in arc.items():
-		if not e["d"]:
-			continue
-		ce, cp, ign, troll = clean_item(i, e, points.get(i, []), items.get(i) or {}, tcfg)
-		clean[i], points[i], ignored[i] = ce, cp, ign
-		s = item_stats(ce, today, cp) if ce["d"] else blank_stats(e)
-		raw_days = sorted(int(d) for d in e["d"])
-		s.update(seen=len(raw_days), first=raw_days[0], last=raw_days[-1], troll=troll, ign=len(ign))
-		# "on the AH now": in the latest full scan when there is one from today, else seen today
-		s["inScan"] = int(i in latest_full[2]) if latest_full else int(s["last"] == today)
-		stats[i] = s
-	ignored_scans = {(i, x[0]) for i, ign in ignored.items() for x in ign}
-	if any(ignored.values()):
-		print(f"  {sum(len(x) for x in ignored.values())} joke prices ignored on {sum(1 for x in ignored.values() if x)} items")
-
-	# Estimated sales (sales.py): per item per day [units, value, auctions bought, auctions gone], and how
-	# much of each day the compared scans covered (per faction; the best covered faction counts).
+	all_scans = realm.scan_list()
+	full_all = [s for s in all_scans if s[1]]
+	latest_full = full_all[-1] if full_all and scan_day(full_all[-1][0]) == today else None
 	S = realm.store.sales
-	cover = {int(d): max(f.values()) / 86400 for d, f in S["cover"].items() if f}
-	sold = {} # item -> [[day, units, value, auctions, gone]]
-	for d, its in S["days"].items():
-		for item_id, v in its.items():
-			sold.setdefault(item_id, []).append([int(d), *v])
-	def window(rows, n):
-		w = [r for r in rows if r[0] > today - n]
-		return [sum(r[k] for r in w) for k in range(1, 5)]
-	cover30 = sum(c for d, c in cover.items() if d > today - 30)
-	MIN_COVER_DAYS = 0.25 # a few hours of compared scans do not scale to a whole day
-	for item_id, s in stats.items():
-		rows = sorted(sold.get(item_id, []))
-		units7, value7, _, _ = window(rows, 7)
-		units30, value30, bought30, gone30 = window(rows, 30)
-		s.update(
-			sold7=round(units7, 1) if cover else None,
-			sv7=round(value7) if cover else None,
-			spd=round(units30 / cover30, 1) if cover30 >= MIN_COVER_DAYS else None, # estimated sold per day
-			st=round(bought30 / gone30 * 100) if gone30 >= 1 else None, # sell-through: share of gone auctions that were bought
-			sp=round(value30 / units30) if units30 >= 0.5 else None, # average estimated sale price
-		)
 
 	# Current auctions (newest auction list per faction): per item [[seller, count, buyout, timeLeft, bid]]
 	latest_lists = realm.store.latest()
-	ok_price = realm.price_check(tcfg)
-	current, seller_now = {}, {}
+	current = {}
 	for t, faction, auctions in latest_lists:
 		for item_id, count, buyout, seller, time_left, bid in auctions:
 			current.setdefault(str(item_id), []).append([seller, count, buyout, time_left, bid])
-			if seller:
-				n = seller_now.setdefault(seller, {"auctions": [], "value": 0, "items": set()})
-				n["auctions"].append([item_id, count, buyout, time_left, bid])
-				n["items"].add(item_id)
-				if ok_price(item_id, (buyout or bid) / max(1, count)):
-					n["value"] += buyout or bid
 	for rows in current.values():
 		rows.sort(key=lambda a: ((a[2] or a[4]) / max(1, a[1])) if (a[2] or a[4]) else float("inf"))
-	crawl_now = realm.store.crawl_now()
-	if crawl_now: # modern auction house: the sellers come from the seller scan
-		seller_now = {}
-		for item_id, (t, rows) in crawl_now.items():
-			for qty, unit, owners, total in rows:
-				share = 1 / max(1, total, len(owners))
-				for owner in owners:
-					n = seller_now.setdefault(owner, {"auctions": [], "value": 0, "items": set()})
-					q = max(1, round(qty * share))
-					n["auctions"].append([int(item_id), q, unit * q, 0, 0])
-					n["items"].add(int(item_id))
-					if ok_price(int(item_id), unit):
-						n["value"] += unit * q
+	crawl_now = realm.store.crawl_now() # modern auction house: the sellers come from the seller scan
 
-	def price_now(item_id):
-		s = stats.get(str(item_id))
-		return s and s["last"] >= today - 7 and s["cur"] or None
+	def variant(keep, suffix):
+		"""Statistics over the days keep(day) accepts (every day when keep is None). Writes index<suffix>.json and
+		market<suffix>.json and returns what the rest of the export and the realm summary need."""
+		kept = (lambda d: True) if keep is None else keep
+		scans = [s for s in all_scans if kept(scan_day(s[0]))]
+		full = [s for s in scans if s[1]]
+		points = {}
+		for t, _, scan_items in scans:
+			for item_id, (low, qty, n, med) in scan_items.items():
+				points.setdefault(item_id, []).append((t, low, qty, n, med))
 
-	def price_avg(item_id):
-		s = stats.get(str(item_id))
-		return s and (s["a30"] or s["all"]) or None
+		# Statistics only use cleaned data (joke listings removed); the archive keeps everything.
+		clean, ignored, stats = {}, {}, {}
+		for i, e in arc.items():
+			if keep is not None:
+				e = without_days(e, keep)
+			if not e["d"]:
+				continue
+			ce, cp, ign, troll = clean_item(i, e, points.get(i, []), items.get(i) or {}, tcfg)
+			clean[i], points[i], ignored[i] = ce, cp, ign
+			s = item_stats(ce, today, cp) if ce["d"] else blank_stats(e)
+			raw_days = sorted(int(d) for d in e["d"])
+			s.update(seen=len(raw_days), first=raw_days[0], last=raw_days[-1], troll=troll, ign=len(ign))
+			# "on the AH now": in the latest full scan when there is one from today, else seen today
+			s["inScan"] = int(i in latest_full[2]) if latest_full else int(s["last"] == today)
+			stats[i] = s
+		ignored_scans = {(i, x[0]) for i, ign in ignored.items() for x in ign}
+		if keep is None and any(ignored.values()):
+			print(f"  {sum(len(x) for x in ignored.values())} joke prices ignored on {sum(1 for x in ignored.values() if x)} items")
 
-	# Index: one row per item, everything the list views need to filter and sort.
-	cols = ["id", "cur", "curDay", "curT", "a3", "a7", "a14", "a30", "all", "min", "max", "chg", "wk", "vs30", "vol",
-		"av", "avAvg", "n", "med", "pts", "seen", "first", "last", "inScan", "troll", "ign", "de", "deAvg", "deL", "deN",
-		"sold7", "sv7", "spd", "st", "sp"]
-	rows = []
-	for item_id, s in stats.items():
-		meta = items.get(item_id) or {}
-		de = de_avg = de_learned = None
-		de_n = 0
-		drops = disenchant.era_drops(meta)
-		if drops:
-			de = disenchant.value(drops, price_now)[0] or None
-			de_avg = disenchant.value(drops, price_avg)[0] or None
-		ldrops, de_n, _ = disenchant.learned_drops(meta, buckets)
-		if ldrops:
-			de_learned = disenchant.value(ldrops, price_now)[0] or None
-		s.update(id=int(item_id), de=de, deAvg=de_avg, deL=de_learned, deN=de_n)
-		rows.append([s[c] for c in cols])
-	rows.sort(key=lambda r: r[0])
-	save_json(os.path.join(out, "index.json"), {"cols": cols, "today": today, "rows": rows})
+		# Estimated sales (sales.py): per item per day [units, value, auctions bought, auctions gone], and how
+		# much of each day the compared scans covered (per faction; the best covered faction counts).
+		cover = {int(d): max(f.values()) / 86400 for d, f in S["cover"].items() if f and kept(int(d))}
+		sold = {} # item -> [[day, units, value, auctions, gone]]
+		for d, its in S["days"].items():
+			if kept(int(d)):
+				for item_id, v in its.items():
+					sold.setdefault(item_id, []).append([int(d), *v])
+		def window(rows, n):
+			w = [r for r in rows if r[0] > today - n]
+			return [sum(r[k] for r in w) for k in range(1, 5)]
+		cover30 = sum(c for d, c in cover.items() if d > today - 30)
+		MIN_COVER_DAYS = 0.25 # a few hours of compared scans do not scale to a whole day
+		for item_id, s in stats.items():
+			rows = sorted(sold.get(item_id, []))
+			units7, value7, _, _ = window(rows, 7)
+			units30, value30, bought30, gone30 = window(rows, 30)
+			s.update(
+				sold7=round(units7, 1) if cover else None,
+				sv7=round(value7) if cover else None,
+				spd=round(units30 / cover30, 1) if cover30 >= MIN_COVER_DAYS else None, # estimated sold per day
+				st=round(bought30 / gone30 * 100) if gone30 >= 1 else None, # sell-through: share of gone auctions that were bought
+				sp=round(value30 / units30) if units30 >= 0.5 else None, # average estimated sale price
+			)
 
-	# History shards: daily history [day, low, high, avail, scanMean, scans], scans [t, min, qty, auctions, median],
-	# the joke prices that were left out [time or day, price, reason] (newest 50), estimated sales per day
-	# [day, units, value, auctions bought, auctions gone] and current auctions [seller, count, buyout, timeLeft, bid].
+		def price_now(item_id):
+			s = stats.get(str(item_id))
+			return s and s["last"] >= today - 7 and s["cur"] or None
+
+		def price_avg(item_id):
+			s = stats.get(str(item_id))
+			return s and (s["a30"] or s["all"]) or None
+
+		# Index: one row per item, everything the list views need to filter and sort.
+		cols = ["id", "cur", "curDay", "curT", "a3", "a7", "a14", "a30", "all", "min", "max", "chg", "wk", "vs30", "vol",
+			"av", "avAvg", "n", "med", "pts", "seen", "first", "last", "inScan", "troll", "ign", "de", "deAvg", "deL", "deN",
+			"sold7", "sv7", "spd", "st", "sp"]
+		rows = []
+		for item_id, s in stats.items():
+			meta = items.get(item_id) or {}
+			de = de_avg = de_learned = None
+			de_n = 0
+			drops = disenchant.era_drops(meta)
+			if drops:
+				de = disenchant.value(drops, price_now)[0] or None
+				de_avg = disenchant.value(drops, price_avg)[0] or None
+			ldrops, de_n, _ = disenchant.learned_drops(meta, buckets)
+			if ldrops:
+				de_learned = disenchant.value(ldrops, price_now)[0] or None
+			s.update(id=int(item_id), de=de, deAvg=de_avg, deL=de_learned, deN=de_n)
+			rows.append([s[c] for c in cols])
+		rows.sort(key=lambda r: r[0])
+		save_json(os.path.join(out, f"index{suffix}.json"), {"cols": cols, "today": today, "rows": rows})
+
+		# Market over time, per day and per full scan. Value = lowest price x quantity, capped at twice the
+		# item's median (placeholder listings at 9999g would swamp the total). Price index = median of every
+		# item's price relative to its own average (100 = normal).
+		med = {i: statistics.median(v[0] for v in e["d"].values()) for i, e in clean.items() if e["d"]}
+		per_day = {}
+		for item_id, e in clean.items():
+			s = stats.get(item_id)
+			if not s:
+				continue
+			cls = (items.get(item_id) or {}).get("c", -1)
+			for d, v in e["d"].items():
+				p = per_day.setdefault(int(d), {"items": 0, "listings": 0, "value": 0, "rel": [], "cls": {}})
+				p["items"] += 1
+				qty = v[2] or 0
+				p["listings"] += qty
+				p["value"] += round(min(v[0], 2 * med[item_id]) * qty)
+				if s["all"]:
+					p["rel"].append(day_price(v) / s["all"])
+				c = p["cls"].setdefault(str(cls), [0, 0])
+				c[0] += qty
+				c[1] += v[0] * qty
+		market_days = [[d, p["items"], p["listings"], p["value"], round(statistics.median(p["rel"]) * 100, 1) if p["rel"] else None, p["cls"]]
+			for d, p in sorted(per_day.items())]
+		market_scans = []
+		for t, _, scan_items in full:
+			listings = auctions = value = 0
+			rel = []
+			for item_id, (low, qty, n, _) in scan_items.items():
+				if (item_id, t) in ignored_scans:
+					continue
+				listings += qty
+				auctions += n
+				value += round(min(low, 2 * med.get(item_id, low)) * qty)
+				s = stats.get(item_id)
+				if s and s["all"]:
+					rel.append(low / s["all"])
+			market_scans.append([t, len(scan_items), listings, auctions, value, round(statistics.median(rel) * 100, 1) if rel else None])
+
+		# Estimated sales over time: per day [day, units, value, auctions bought, auctions gone, hours covered]
+		# and per compared scan pair [time, previous time, units, value, auctions bought, auctions gone, new auctions].
+		sales_days = []
+		for d, its in sorted(S["days"].items(), key=lambda x: int(x[0])):
+			if kept(int(d)):
+				tot = [sum(v[k] for v in its.values()) for k in range(4)]
+				sales_days.append([int(d), round(tot[0]), round(tot[1]), round(tot[2]), tot[3], round(cover.get(int(d), 0) * 24, 1)])
+		pairs = [p for p in S["pairs"].values() if kept(scan_day(p[2]))]
+		sales_scans = sorted([p[2], p[1], round(p[3]), p[4], round(p[5]), p[6], p[7]] for p in pairs)
+		save_json(os.path.join(out, f"market{suffix}.json"), {
+			"cols": ["day", "items", "listings", "value", "index", "classes"], "days": market_days,
+			"scanCols": ["t", "items", "listings", "auctions", "value", "index"], "scans": market_scans,
+			"sales": sales_days, "salesScans": sales_scans,
+		})
+		return {
+			"clean": clean, "points": points, "ignored": ignored, "ignored_scans": ignored_scans, "sold": sold, "full": full,
+			"summary": {
+				"items": len(rows), "first": min((s["first"] for s in stats.values()), default=today),
+				"days": len(per_day), "scans": len(full), "salesPairs": len(pairs),
+			},
+		}
+
+	base = variant(None, "")
+	clean, points, ignored, ignored_scans, sold, full = (base[k] for k in ("clean", "points", "ignored", "ignored_scans", "sold", "full"))
+
+	# History shards (every day; the site leaves out a hidden period itself): daily history [day, low, high, avail,
+	# scanMean, scans], scans [t, min, qty, auctions, median], the joke prices that were left out [time or day, price,
+	# reason] (newest 50), estimated sales per day [day, units, value, auctions bought, auctions gone] and current
+	# auctions [seller, count, buyout, timeLeft, bid].
 	shards = {}
 	for item_id, e in clean.items():
 		days = sorted((int(d), v) for d, v in e["d"].items())
@@ -601,43 +704,6 @@ def build_realm(realm, items, buckets, auctionator_scan, tcfg):
 	for n, shard in shards.items():
 		save_json(os.path.join(out, "h", f"{n}.json"), shard)
 
-	# Market over time, per day and per full scan. Value = lowest price x quantity, capped at twice the
-	# item's median (placeholder listings at 9999g would swamp the total). Price index = median of every
-	# item's price relative to its own average (100 = normal).
-	med = {i: statistics.median(v[0] for v in e["d"].values()) for i, e in clean.items() if e["d"]}
-	per_day = {}
-	for item_id, e in clean.items():
-		s = stats.get(item_id)
-		if not s:
-			continue
-		cls = (items.get(item_id) or {}).get("c", -1)
-		for d, v in e["d"].items():
-			p = per_day.setdefault(int(d), {"items": 0, "listings": 0, "value": 0, "rel": [], "cls": {}})
-			p["items"] += 1
-			qty = v[2] or 0
-			p["listings"] += qty
-			p["value"] += round(min(v[0], 2 * med[item_id]) * qty)
-			if s["all"]:
-				p["rel"].append(day_price(v) / s["all"])
-			c = p["cls"].setdefault(str(cls), [0, 0])
-			c[0] += qty
-			c[1] += v[0] * qty
-	market_days = [[d, p["items"], p["listings"], p["value"], round(statistics.median(p["rel"]) * 100, 1) if p["rel"] else None, p["cls"]]
-		for d, p in sorted(per_day.items())]
-	market_scans = []
-	for t, _, scan_items in full:
-		listings = auctions = value = 0
-		rel = []
-		for item_id, (low, qty, n, _) in scan_items.items():
-			if (item_id, t) in ignored_scans:
-				continue
-			listings += qty
-			auctions += n
-			value += round(min(low, 2 * med.get(item_id, low)) * qty)
-			s = stats.get(item_id)
-			if s and s["all"]:
-				rel.append(low / s["all"])
-		market_scans.append([t, len(scan_items), listings, auctions, value, round(statistics.median(rel) * 100, 1) if rel else None])
 	# Snapshots for comparing two moments on the market page (joke prices left out):
 	# snap/s<time>.json per full scan {id: [lowest, qty, auctions]}, snap/d<day>.json per day {id: [lowest, qty]}.
 	for t, _, scan_items in full:
@@ -651,50 +717,14 @@ def build_realm(realm, items, buckets, auctionator_scan, tcfg):
 	for d, snap in snap_days.items():
 		save_json(os.path.join(out, "snap", f"d{d}.json"), snap)
 
-	# Estimated sales over time: per day [day, units, value, auctions bought, auctions gone, hours covered]
-	# and per compared scan pair [time, previous time, units, value, auctions bought, auctions gone, new auctions].
-	sales_days = []
-	for d, its in sorted(S["days"].items(), key=lambda x: int(x[0])):
-		tot = [sum(v[k] for v in its.values()) for k in range(4)]
-		sales_days.append([int(d), round(tot[0]), round(tot[1]), round(tot[2]), tot[3], round(cover.get(int(d), 0) * 24, 1)])
-	sales_scans = sorted([p[2], p[1], round(p[3]), p[4], round(p[5]), p[6], p[7]] for p in S["pairs"].values())
-	save_json(os.path.join(out, "market.json"), {
-		"cols": ["day", "items", "listings", "value", "index", "classes"], "days": market_days,
-		"scanCols": ["t", "items", "listings", "auctions", "value", "index"], "scans": market_scans,
-		"sales": sales_days, "salesScans": sales_scans,
-	})
-
-	# Sellers: index rows, and per seller (sharded by name) what they list now, the items they have
-	# listed, auctions and value per scan, and estimated sales per day.
-	seller_rows, seller_shards = [], {}
-	for name in set(realm.store.sellers) | set(seller_now):
-		info = realm.store.sellers.get(name, {"first": 0, "last": 0, "hist": {}, "items": {}})
-		now = seller_now.get(name, {"auctions": [], "value": 0, "items": set()})
-		sd = sorted([int(d), *v] for d, v in S["sellers"].get(name, {}).items())
-		units30, value30, bought30 = [sum(r[k] for r in sd if r[0] > today - 30) for k in (1, 2, 3)]
-		seller_rows.append([name, len(now["auctions"]), now["value"], len(now["items"]), len(info["hist"]),
-			info["first"], info["last"], round(units30), round(value30), round(bought30), len(info["items"])])
-		seller_shards.setdefault(seller_shard(name), {})[name] = {
-			"now": sorted(now["auctions"], key=lambda a: -(a[2] or a[4])),
-			"items": sorted(([int(i), *v] for i, v in info["items"].items()), key=lambda x: (-x[1], -x[2])),
-			"hist": sorted([int(t), *v] for t, v in info["hist"].items()),
-			"sales": sd,
-		}
-	seller_rows.sort(key=lambda r: -r[2])
-	save_json(os.path.join(out, "sellers.json"), {
-		"cols": ["name", "auctions", "value", "items", "scans", "first", "last", "sold30", "soldValue30", "bought30", "itemsEver"],
-		"rows": seller_rows, "lists": sorted([t, f] for t, f, _ in latest_lists),
-	})
-	for n, shard in seller_shards.items():
-		save_json(os.path.join(out, "sel", f"{n}.json"), shard)
-
 	last_scan = max(([full[-1][0]] if full else []) + [auctionator_scan.get(realm.name, 0)]) or int(SCAN_DAY_0 + today * 86400)
-	return {
-		"name": realm.name, "slug": slug(realm.name), "items": len(rows), "today": today,
-		"first": min((s["first"] for s in stats.values()), default=today),
-		"days": len(per_day), "scans": len(full), "lastScan": int(last_scan),
-		"sellers": len(seller_rows), "salesPairs": len(S["pairs"]),
-	}
+	summary = {"name": realm.name, "slug": slug(realm.name), "today": today, "lastScan": int(last_scan), **base["summary"]}
+
+	# A period that can be hidden on the site (index-x.json and market-x.json leave it out)
+	if hide and any(hide["from"] <= int(d) <= hide["to"] for e in arc.values() for d in e["d"]):
+		x = variant(lambda d: not hide["from"] <= d <= hide["to"], "-x")
+		summary["hide"] = {"from": hide["from"], "to": hide["to"], "label": hide["label"], **x["summary"]}
+	return summary
 
 # ---------------------------------------------------------------------------
 # Main
@@ -710,12 +740,30 @@ def copy_tree(src, dst, only_missing=False):
 				continue
 			shutil.copy2(os.path.join(base, f), target)
 
+def version_assets(site):
+	"""Adds each script and stylesheet's content hash to its URL in index.html (app.js -> app.js?v=1a2b3c4d), so
+	a browser or Cloudflare (which keeps .js and .css for hours whatever the server says) loads a changed one."""
+	path = os.path.join(site, "index.html")
+	with open(path, encoding="utf-8") as f:
+		page = f.read()
+	def stamp(m):
+		file = os.path.join(site, m.group(2))
+		if not os.path.isfile(file):
+			return m.group(0)
+		with open(file, "rb") as f:
+			return f'{m.group(1)}{m.group(2)}?v={hashlib.sha1(f.read()).hexdigest()[:8]}{m.group(3)}'
+	page = re.sub(r'((?:src|href)=")([\w./-]+\.(?:js|css))(")', stamp, page)
+	with open(path, "w", encoding="utf-8", newline="") as f:
+		f.write(page)
+
 def export(cfg, fetch=True):
+	"""Returns False when there was nothing new and the site was left as it was (Blizzard source only)."""
 	t0 = time.time()
-	if publish.restore_state():
+	blizz = cfg.get("source") == "blizzard"
+	if not blizz and publish.restore_state(cfg.get("publish_remote") or None):
 		print("restored the archive and caches from the published site")
-	accounts = list(read_accounts(cfg))
-	if not accounts:
+	accounts = [] if blizz else list(read_accounts(cfg))
+	if not accounts and not blizz:
 		sys.exit(f"No Auctionator data found under {cfg['wow_path']}\\WTF\\Account\\*\\SavedVariables")
 	aliases, hidden = cfg.get("realm_aliases") or {}, set(cfg.get("hide_realms") or [])
 
@@ -763,6 +811,42 @@ def export(cfg, fetch=True):
 
 	new_scans = new_lists = 0
 	tcfg = troll_settings(cfg)
+	keep_days = cfg.get("scan_history_days") or 45
+	history_days = cfg.get("history_days") or 0
+	if history_days:
+		keep_days = min(keep_days, history_days)
+
+	def finish(r):
+		r.fold_scans()
+		if history_days:
+			r.trim(history_days)
+		r.save(keep_days)
+		r.store.update(r.price_check(tcfg))
+		r.store.prune(keep_days)
+		r.store.save()
+
+	if blizz:
+		# One house (realm) in memory at a time: hourly snapshots of 15 houses do not fit at once on a small server
+		for name, t, faction, scan_items, auctions in blizzard.fetch(cfg, os.path.join(STATE, "blizzard.json")):
+			name = aliases.get(name, name)
+			if name in hidden:
+				continue
+			r = Realm(name)
+			if r.merge_scan(t, True, faction, scan_items):
+				new_scans += 1
+			if r.store.add_list(t, faction, auctions, r.price_check(tcfg)):
+				new_lists += 1
+			finish(r)
+			del r
+		if not new_scans and os.path.exists(os.path.join(DATA, "realms.json")):
+			print("no new snapshots")
+			return False
+		# stand-ins with the item IDs only; build_realm loads each realm in full by itself
+		import types
+		for path in glob.glob(os.path.join(ARCHIVE, "*", "daily.json")):
+			d = load_json(path, {})
+			if d.get("realm") and d["realm"] not in hidden:
+				realms[d["realm"]] = types.SimpleNamespace(name=d["realm"], items=d.get("items") or {})
 	for raw, t, full, faction, scan_items, auctions in sorted(read_sync_scans(cfg), key=lambda s: s[1]):
 		r = realm(raw)
 		prev = r and full and str(t) not in r.scans.get(scan_day(t), {}) and r.partial(t, faction, scan_items)
@@ -775,7 +859,7 @@ def export(cfg, fetch=True):
 		if r and auctions and r.store.add_list(t, faction, auctions, r.price_check(tcfg)):
 			new_lists += 1
 	if new_scans:
-		print(f"  {new_scans} new scans from AuctionhouseSync")
+		print(f"  {new_scans} new scans from {'Blizzard' if blizz else 'AuctionhouseSync'}")
 	if new_lists:
 		print(f"  {new_lists} new auction lists")
 	new_crawled = 0
@@ -787,16 +871,14 @@ def export(cfg, fetch=True):
 		print(f"  {new_crawled} items from seller scans")
 
 	realms = {n: r for n, r in realms.items() if r.items}
-	keep_days = cfg.get("scan_history_days") or 45
-	for r in realms.values():
-		r.fold_scans()
-		r.save(keep_days)
-		r.store.update(r.price_check(tcfg))
-		r.store.prune(keep_days)
-		r.store.save()
+	if not blizz:
+		for r in realms.values():
+			finish(r)
 
 	# Market data for the GoldScout addon, read in the game on /reload
 	try:
+		if blizz:
+			raise RuntimeError("not on the server")
 		import goldscout
 		if goldscout.write(cfg, STATE, SCAN_DAY_0):
 			print("  GoldScout market data written")
@@ -837,20 +919,21 @@ def export(cfg, fetch=True):
 	if os.path.isdir(DATA):
 		shutil.rmtree(DATA)
 	copy_tree(APP, SITE)
+	version_assets(SITE)
 	if os.path.isdir(ICONS):
 		copy_tree(ICONS, os.path.join(SITE, "icons"), only_missing=True)
 	backup = os.path.join(SITE, publish.BACKUP)
 	if os.path.isdir(backup):
 		shutil.rmtree(backup)
-	for f in ("items.json", "vendors.json"):
+	for f in ("items.json", "vendors.json") if not blizz else ():
 		if os.path.exists(os.path.join(STATE, f)):
 			os.makedirs(backup, exist_ok=True)
 			shutil.copy2(os.path.join(STATE, f), backup)
-	if os.path.isdir(ARCHIVE):
+	if os.path.isdir(ARCHIVE) and not blizz:
 		copy_tree(ARCHIVE, os.path.join(backup, "archive"))
 
 	buckets = read_disenchant_buckets(cfg)
-	summaries = [build_realm(r, items, buckets, auctionator_scan, troll_settings(cfg)) for r in realms.values()]
+	summaries = [build_realm(Realm(r.name) if blizz else r, items, buckets, auctionator_scan, troll_settings(cfg), hide_period(cfg)) for r in realms.values()]
 	order = [n.lower() for n in cfg.get("realm_order") or []]
 	summaries.sort(key=lambda r: (order.index(r["name"].lower()) if r["name"].lower() in order else len(order), r["name"]))
 	for h in hidden:
@@ -884,10 +967,19 @@ def export(cfg, fetch=True):
 		if int(i) in rows:
 			for p in profs:
 				by_prof.setdefault(p, []).append(int(i))
+	# Stats from the tooltips, for the stat filters on Browse (recipes carry the made item's tooltip: left out)
+	stats = {}
+	for i in rows:
+		m = items.get(str(i))
+		if m and not m.get("missing") and m.get("c") != 9 and m.get("tt"):
+			st = wowhead.tooltip_stats(m["tt"])
+			if st:
+				stats[i] = st
 	save_json(os.path.join(DATA, "items.json"), {
 		"cols": ["name", "q", "icon", "c", "s", "slot", "ilvl", "req", "sell", "buy"],
 		"items": rows, "classes": classes, "subclasses": subclasses, "slots": slots,
 		"crafted": {p: sorted(v) for p, v in sorted(by_prof.items())},
+		"stats": stats,
 	})
 
 	tooltips = {}
@@ -911,12 +1003,24 @@ def export(cfg, fetch=True):
 		"generated": int(time.time()), "day0": int(SCAN_DAY_0), "shards": SHARDS, "realms": summaries,
 	})
 	print(f"exported {', '.join(f'{r['name']} ({r['items']} items, {r['scans']} scans)' for r in summaries)} in {time.time() - t0:.1f}s")
+	return True
+
+def deploy(dest):
+	"""Copies the built site into the web root: data first, then the pages, then removes what is gone."""
+	if shutil.which("rsync"):
+		import subprocess
+		subprocess.run(["rsync", "-a", "--delete-delay", "--exclude", ".git", "--exclude", publish.BACKUP, SITE.rstrip("/") + "/", dest.rstrip("/") + "/"], check=True)
+	else:
+		copy_tree(SITE, dest)
 
 def run(cfg, fetch=True, push=True):
-	export(cfg, fetch)
-	if push:
-		if publish.publish():
-			print("uploaded; GitHub Pages updates in a minute or two")
+	built = export(cfg, fetch)
+	if built is not False and cfg.get("deploy_dir"):
+		deploy(cfg["deploy_dir"])
+		print(f"deployed to {cfg['deploy_dir']}")
+	if push and cfg.get("source") != "blizzard":
+		if publish.publish(cfg.get("publish_remote") or None):
+			print(f"uploaded to {cfg.get('publish_remote') or 'GitHub Pages'}")
 		else:
 			print("nothing new to upload")
 
@@ -924,8 +1028,9 @@ def main():
 	ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	ap.add_argument("--no-push", action="store_true", help="export only, do not upload")
 	ap.add_argument("--no-fetch", action="store_true", help="do not ask Wowhead about new items (they show as Item #id)")
+	ap.add_argument("--config", help="settings file instead of config.json (also AH_CONFIG)")
 	args = ap.parse_args()
-	cfg = load_config()
+	cfg = load_config(args.config)
 	run(cfg, fetch=not args.no_fetch, push=cfg.get("push") and not args.no_push)
 
 if __name__ == "__main__":

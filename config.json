@@ -5,14 +5,22 @@
 		"ClassicBetaPvE",
 		"ClassicBetaPvP2"
 	],
+	"publish_remote": "wiki:/srv/git/auctionhouse.git",
 	"push": true,
-	"realm_aliases": {},
+	"realm_aliases": {
+		"PvP Horde": "PvP"
+	},
 	"realm_order": [
 		"PvE",
 		"PvP",
 		"RP",
 		"Hardcore"
 	],
+	"hideable_period": {
+		"from": "2026-11-05",
+		"to": "2026-11-15",
+		"label": "first week"
+	},
 	"scan_history_days": 45,
 	"site_title": "Auction House",
 	"troll_filter": {

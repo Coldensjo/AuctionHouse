@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Blizzard's auction house snapshots every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*:07/15
+Persistent=true
+
+[Install]
+WantedBy=timers.target
