@@ -311,6 +311,7 @@ const COLS = {
 	item: { label: "Item", sort: it => it.name, cls: "item", fmt: it => itemLink(it) },
 	req: { label: "Lvl", sort: it => it.req, cls: "r", fmt: it => it.req || "" },
 	ilvl: { label: "iLvl", sort: it => it.ilvl, cls: "r", fmt: it => it.ilvl || "" },
+	listed: { label: "Listed", title: "Quantity listed now (in the latest scan)", sort: it => (it.inScan ? it.av : 0), cls: "r", fmt: it => num(it.inScan ? it.av : 0) },
 	av: { label: "Avail", title: "Quantity listed in the latest scan it was seen in", sort: it => it.av, cls: "r", fmt: it => num(it.av) },
 	cur: { label: "Price", title: "Lowest buyout in the most recent scan", sort: it => it.cur, cls: "r", fmt: it => (it.troll ? trollTag(it) : money(it.cur)) },
 	a7: { label: "7d Avg", sort: it => it.a7, cls: "r", fmt: it => money(it.a7) },
@@ -342,7 +343,7 @@ const COLS = {
 // Fixed column widths, so sorting or a very long price never shifts the columns. The item column takes the rest.
 const MONEY_COLS = new Set(["med", "cur", "a7", "a30", "all", "min", "max", "de", "deProfit", "sell", "value", "price", "total", "sv7", "sp", "craft", "craftProfit"]);
 const PCT_COLS = new Set(["vs30", "wk", "chg", "vsnow"]);
-const COL_WIDTHS = { item: 0, req: 44, ilvl: 50, av: 64, n: 74, seen: 56, last: 96, vol: 84, posted: 176, qty: 52, sold7: 76, spd: 80, st: 96 };
+const COL_WIDTHS = { item: 0, req: 44, ilvl: 50, av: 64, listed: 70, n: 74, seen: 56, last: 96, vol: 84, posted: 176, qty: 52, sold7: 76, spd: 80, st: 96 };
 function colWidth(c) {
 	if (c in COL_WIDTHS) return COL_WIDTHS[c];
 	if (c.startsWith("st_")) return 72;
@@ -636,7 +637,7 @@ async function topSellers(el, params) {
 	const f = {
 		q: params.get("q") || "", c: params.get("c") ?? "", s: params.get("s") ?? "", sl: params.get("sl") ?? "",
 		lmin: params.get("lmin") || "", lmax: params.get("lmax") || "", imin: params.get("imin") || "", imax: params.get("imax") || "", qmin: params.get("qmin") || "",
-		all: params.get("all") === "1", prof: params.get("prof") || "",
+		spd: params.get("spd") || "", all: params.get("all") === "1", prof: params.get("prof") || "",
 	};
 	const profs = Object.keys(S.items.crafted || {});
 	// the profession filter narrows the category tree too, so its counts match
@@ -651,6 +652,7 @@ async function topSellers(el, params) {
 			<div class="f"><span>Item Level</span><div class="range"><input name="imin" type="number" min="0" value="${esc(f.imin)}"> - <input name="imax" type="number" min="0" value="${esc(f.imax)}"></div></div>
 			<div class="f"><span>Rarity</span><select name="qmin"><option value="">All</option>${QUALITY.slice(0, 6).map((n, i) => `<option value="${i}" class="q${i}" ${f.qmin === String(i) ? "selected" : ""}>${n}${i < 5 ? " +" : ""}</option>`).join("")}</select></div>
 			<div class="f"><span>Crafted By</span><select name="prof"><option value="">Any</option>${profs.map(p => `<option ${f.prof === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>
+			<div class="f"><span>Min Sold/Day</span><input name="spd" type="number" min="0" step="any" value="${esc(f.spd)}" style="width:90px"></div>
 			<div class="f"><label class="chk"><input name="all" type="checkbox" ${f.all ? "checked" : ""}> Include items with no sales</label></div>
 			<div class="f"><button type="button" class="btn" id="reset">Reset</button></div>
 			<button type="button" class="btn more-filters">More filters</button>
@@ -669,13 +671,15 @@ async function topSellers(el, params) {
 		const qmin = f.qmin === "" ? -1 : +f.qmin;
 		const lmin = f.lmin === "" ? null : +f.lmin, lmax = f.lmax === "" ? null : +f.lmax;
 		const imin = f.imin === "" ? null : +f.imin, imax = f.imax === "" ? null : +f.imax;
+		const spd = f.spd === "" ? null : +f.spd;
 		const res = base.filter(it =>
 			inCategory(it, f) &&
+			(spd == null || (it.spd ?? 0) >= spd) &&
 			(qmin < 0 || it.q >= qmin) &&
 			(lmin == null || it.req >= lmin) && (lmax == null || it.req <= lmax) &&
 			(imin == null || it.ilvl >= imin) && (imax == null || it.ilvl <= imax) &&
 			(!qWords.length || String(it.id) === f.q.trim() || qWords.every(w => it.lname?.includes(w))));
-		list($("#results", el), "top", res, ["item", "req", "ilvl", "sold7", "sv7", "spd", "cur", "craft", "craftProfit", "sp", "st", "a30"], { onChange: sync, empty: "No items sold in this category yet." });
+		list($("#results", el), "top", res, ["item", "req", "ilvl", "sold7", "sv7", "listed", "spd", "cur", "craft", "craftProfit", "sp", "st", "a30"], { onChange: sync, empty: "No items sold in this category yet." });
 	}
 	function sync() {
 		const p = new URLSearchParams();
@@ -688,7 +692,7 @@ async function topSellers(el, params) {
 	form.oninput = e => {
 		if (e.target.name === "all" || e.target.name === "prof") return;
 		const fd = new FormData(form);
-		for (const k of ["q", "lmin", "lmax", "imin", "imax", "qmin"]) f[k] = fd.get(k) || "";
+		for (const k of ["q", "lmin", "lmax", "imin", "imax", "qmin", "spd"]) f[k] = fd.get(k) || "";
 		clearTimeout(timer);
 		timer = setTimeout(() => { st.page = 0; sync(); apply(); }, 120);
 	};
