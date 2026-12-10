@@ -99,6 +99,19 @@ more than 30 days of their data, so `history_days` is 30 there (daily history an
 - `python3 tools/blizzard.py --config /etc/auctionhouse/blizzard.json houses` lists the houses with their names and
   auction counts. Which house is which ruleset and faction is not in the API: `"houses"` under `"blizzard"` maps them.
 
+## Auctionator prices without scanning (AuctionhousePrices addon)
+
+The `AuctionhousePrices` addon keeps Auctionator's prices current from Blizzard's hourly snapshots, so its tooltips and
+posting prices are right without a scan. An addon cannot go online, so the sync program does the download: every 10
+minutes it fetches the newest prices of your auction houses from ah.patella.dev into the addon's `Data.lua`. WoW reads
+that on login and `/reload`, and the addon then loads the prices of the house you are on into Auctionator.
+
+* The sync program installs the addon into WoW, like AuctionhouseSync. It only downloads the houses you play on.
+* Each snapshot is loaded once. Your own full scan wins when it is newer.
+* `/ahprices` shows what is loaded; `/ahprices load` loads it again.
+* `python tools/prices.py` downloads once by hand. Settings: `prices_interval_seconds` (default 600, 0 turns it off),
+  `prices_url`, `prices_region` (default EU, for the first download before the addon has seen your character).
+
 ## Settings (`config.json`)
 
 - `wow_path`: your WoW install folder (the one containing `WTF`).

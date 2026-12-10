@@ -12,9 +12,10 @@ import argparse, filecmp, glob, logging, logging.handlers, os, shutil, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import export
+import export, prices
 
-ADDON_SRC = os.path.join(export.ROOT, "addon", "AuctionhouseSync")
+ADDONS = ("AuctionhouseSync", prices.ADDON)
+KEEP = {"Data.lua"} # written in WoW's copy (prices.py); the repository's is a placeholder
 LOG_FILE = os.path.join(export.STATE, "sync.log")
 WATCHED = ("Auctionator", "AuctionhouseSync", "DisenchantValue")
 SETTLE_SECONDS = 3 # wait until WoW has finished writing
@@ -66,21 +67,32 @@ def single_instance():
 		return False
 	return True
 
-def install_addon(cfg):
-	"""Copies the AuctionhouseSync addon into WoW's AddOns folder when it is missing or out of date."""
-	dest = os.path.join(cfg["wow_path"], "Interface", "AddOns", "AuctionhouseSync")
-	if not os.path.isdir(os.path.dirname(dest)):
+def install_addons(cfg):
+	"""Copies the addons (AuctionhouseSync, AuctionhousePrices) into WoW's AddOns folder when missing or out of date."""
+	addons = os.path.join(cfg["wow_path"], "Interface", "AddOns")
+	if not os.path.isdir(addons):
 		log.warning(f"WoW AddOns folder not found under {cfg['wow_path']}; check wow_path in config.json")
 		return
-	changed = False
-	os.makedirs(dest, exist_ok=True)
-	for f in os.listdir(ADDON_SRC):
-		src, dst = os.path.join(ADDON_SRC, f), os.path.join(dest, f)
-		if not os.path.exists(dst) or not filecmp.cmp(src, dst, shallow=False):
-			shutil.copy2(src, dst)
-			changed = True
-	if changed:
-		log.info("installed/updated the AuctionhouseSync addon in WoW (takes effect after /reload or restarting WoW)")
+	for name in ADDONS:
+		src_dir, dest = os.path.join(export.ROOT, "addon", name), os.path.join(addons, name)
+		changed = False
+		os.makedirs(dest, exist_ok=True)
+		for f in os.listdir(src_dir):
+			src, dst = os.path.join(src_dir, f), os.path.join(dest, f)
+			if f in KEEP and os.path.exists(dst):
+				continue
+			if not os.path.exists(dst) or not filecmp.cmp(src, dst, shallow=False):
+				shutil.copy2(src, dst)
+				changed = True
+		if changed:
+			log.info(f"installed/updated the {name} addon in WoW (takes effect after /reload or restarting WoW)")
+
+def update_prices(cfg):
+	"""Downloads new prices for the AuctionhousePrices addon (prices.py). Never fails the sync."""
+	try:
+		prices.update(cfg)
+	except Exception as e:
+		log.warning(f"prices: download failed ({e}); trying again later")
 
 def signature(cfg):
 	"""Sizes and times of WoW's saved data and of the site's own files (docs/), so a change to either is uploaded."""
@@ -114,10 +126,13 @@ def main():
 		log.info("another sync is already running (it uploads new scans and site changes by itself); exiting")
 		return
 	cfg = export.load_config()
-	install_addon(cfg)
+	install_addons(cfg)
+	update_prices(cfg)
 	ok = sync_once(cfg)
 	if args.once:
 		return
+	prices_every = int(cfg.get("prices_interval_seconds", 600) or 0)
+	prices_at = time.time() + prices_every
 	interval = max(2, int(cfg.get("check_interval_seconds") or 10))
 	log.info(f"watching for new scans every {interval}s (WoW saves them on /reload, logout or exit)")
 	seen = signature(cfg)
@@ -125,6 +140,9 @@ def main():
 	pending = not ok
 	while True:
 		time.sleep(interval)
+		if prices_every and time.time() >= prices_at:
+			update_prices(cfg)
+			prices_at = time.time() + prices_every
 		now = signature(cfg)
 		if now != seen:
 			while True: # wait until the files stop changing

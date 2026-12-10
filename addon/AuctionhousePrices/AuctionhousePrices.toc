@@ -1,0 +1,10 @@
+## Interface: 11508, 11509, 16001, 20506, 38000, 50504, 120100
+## Title: Auctionhouse Prices
+## Notes: Loads the auction house's current prices from Blizzard's hourly snapshots (via ah.patella.dev) into Auctionator on login and /reload.
+## Author: Siz
+## Version: 1.0.0
+## Dependencies: Auctionator
+## SavedVariables: AuctionhousePricesDB
+
+Data.lua
+AuctionhousePrices.lua
