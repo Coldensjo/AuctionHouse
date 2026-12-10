@@ -287,6 +287,7 @@ h1 button.copy svg { width: 16px; height: 16px; }
 .legend i.bar { height: 10px; }
 .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.grid2.de-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .bar-cell { position: relative; min-width: 120px; }
 .bar-cell .b { position: absolute; left: 0; top: 4px; bottom: 4px; background: linear-gradient(90deg, rgba(255, 209, 0, .35), rgba(255, 209, 0, .1)); border-radius: 2px; }
 .bar-cell span { position: relative; }
@@ -320,12 +321,84 @@ h1 button.copy svg { width: 16px; height: 16px; }
 .foot { text-align: center; color: #6b6352; font-size: 12px; padding: 10px 20px 30px; }
 .foot a { color: #8c7a4d; }
 
+.more-filters { display: none; }
+
 @media (max-width: 900px) {
-	.browse, .item-grid, .grid2, .grid3 { grid-template-columns: 1fr; }
+	.browse, .item-grid, .grid2, .grid2.de-grid, .grid3 { grid-template-columns: minmax(0, 1fr); }
 	.cats { position: static; max-height: 220px; }
 	.view { padding: 12px 10px; }
 	.frame { margin: 10px 6px; }
 	.topbar { padding: 8px 12px; gap: 8px; }
 	.brand { font-size: 20px; }
 	.scan-info { margin-left: 0; text-align: left; }
+}
+
+/* ---- phones ---- */
+@media (max-width: 640px) {
+	body { font-size: 14px; }
+	/* 16px inputs: phones zoom into smaller ones */
+	input, select { font-size: 16px; padding: 6px 8px; }
+
+	/* top bar: title, then search, then the realm pickers in one row, then the scan info (scrolls away) */
+	.topbar { position: static; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 10px 10px; }
+	.brand { font-size: 19px; gap: 8px; }
+	.brand img { width: 28px; height: 28px; }
+	.quick { max-width: none; }
+	.realm-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+	.realm-pick .realm, #realm-one { flex-direction: column; align-items: stretch; gap: 2px; font-size: 12px; }
+	.realm-pick select, #realm { width: 100%; min-width: 0; }
+	.hide-period { font-size: 12.5px; }
+	.scan-info { font-size: 12px; }
+	.scan-info br { display: none; }
+	.scan-info b::after { content: " \00b7"; color: var(--muted); }
+
+	.frame { margin: 8px 0; border-left-width: 0; border-right-width: 0; }
+	.view { padding: 10px 8px 16px; min-height: 50vh; }
+	.tabs { padding: 8px 8px 0; scrollbar-width: none; }
+	.tabs::-webkit-scrollbar { display: none; }
+	.tabs a { padding: 7px 12px 6px; font-size: 14px; }
+
+	/* filters: two columns; everything but the name folds away */
+	.filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 10px; align-items: end; }
+	.filters .f.name, .filters .stat-filters, .filters .more-filters { grid-column: 1 / -1; }
+	.filters .f.name input, .filters .f select { width: 100%; }
+	.filters .range { display: flex; }
+	.filters .range input { flex: 1; min-width: 0; width: auto; }
+	.filters .f .btn { width: 100%; }
+	.filters:not(.open) > :not(.name):not(.more-filters) { display: none; }
+	.more-filters { display: block; width: 100%; }
+	.stat-filters { flex-wrap: wrap; gap: 6px; }
+	.stat-list { flex-basis: 100%; }
+	.stat-row select[data-k] { width: auto; flex: 1; min-width: 0; }
+	.stat-row { display: flex; width: 100%; }
+	.stat-row input { flex: none; width: 64px; }
+
+	.cats { max-height: 168px; }
+	.cats a { padding: 5px 10px; }
+
+	/* tables: tighter cells, bigger rows to tap */
+	table.list { font-size: 13px; }
+	.list th { padding: 7px 5px; }
+	.list td { padding: 5px 5px; }
+	.pager { justify-content: center; }
+	.pager > span:first-child { flex-basis: 100%; text-align: center; }
+	.btn.small { padding: 5px 12px; font-size: 13px; }
+
+	/* item page */
+	.item-head { gap: 10px; }
+	.item-head h1 { font-size: 21px; }
+	.item-head .ic.big { width: 46px; height: 46px; }
+	.item-head > div { min-width: 0; flex: 1; }
+	.item-head .links { margin-left: 0; flex: 1 1 100%; }
+	.cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+	.card { padding: 8px 10px; }
+	.card .val { font-size: 17px; }
+	.box { padding: 10px; }
+	.chart { height: 230px; }
+	.chart.short { height: 170px; }
+	.chart-head .seg { flex-wrap: wrap; }
+	.kv { font-size: 13px; }
+	.toolbar { gap: 8px 12px; }
+	.crate-grid { grid-template-columns: minmax(0, 1fr); }
+	.loading { padding: 40px 10px; }
 }

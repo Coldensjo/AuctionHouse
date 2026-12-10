@@ -152,8 +152,10 @@ function money(c, cls = "") {
 	if (g) h += `${g.toLocaleString()}<i class="g"></i>`;
 	// Lower coins are always shown once a higher one is (5g 00s 00c), except that from 1,000g copper is
 	// left out and from 10,000g silver too: small change at that size, and it keeps columns narrow.
-	if (g < 10000 && (g || s)) h += `${g ? String(s).padStart(2, "0") : s}<i class="s"></i>`;
-	if (g < 1000) h += `${(g || s) ? String(k).padStart(2, "0") : k}<i class="c"></i>`;
+	// Phones leave copper out from 1g and silver from 100g.
+	const [sMax, cMax] = phone() ? [100, 1] : [10000, 1000];
+	if (g < sMax && (g || s)) h += `${g ? String(s).padStart(2, "0") : s}<i class="s"></i>`;
+	if (g < cMax) h += `${(g || s) ? String(k).padStart(2, "0") : k}<i class="c"></i>`;
 	return `<span class="money ${neg ? "neg" : ""} ${cls}">${neg ? "-" : ""}${h}</span>`;
 }
 function moneyText(c) {
@@ -309,7 +311,7 @@ const COL_WIDTHS = { item: 0, req: 44, ilvl: 50, av: 64, n: 74, seen: 56, last: 
 function colWidth(c) {
 	if (c in COL_WIDTHS) return COL_WIDTHS[c];
 	if (c.startsWith("st_")) return 72;
-	if (MONEY_COLS.has(c)) return 132;
+	if (MONEY_COLS.has(c)) return phone() ? 96 : 132;
 	if (PCT_COLS.has(c)) return 78;
 	return 110;
 }
@@ -317,13 +319,14 @@ function colWidth(c) {
 // Lists never scroll sideways: columns that do not fit the width there is are left out, rightmost first
 // (never the item, the price, the sorted column, a stat filter's column or opts.keep), and the lists are laid out
 // again when their width changes (window resized, a scroll bar came or went).
-const ITEM_MIN = 190; // the item column's narrowest
+const phone = () => innerWidth <= 640;
+const itemMin = () => (phone() ? 160 : 190); // the item column's narrowest
 function fitColumns(el, cols, keep) {
 	if (!el.clientWidth) return cols; // not laid out (hidden)
 	const room = el.clientWidth - 4; // table borders
 	const fixed = c => c === "item" || c === "cur" || c.startsWith("st_") || keep.includes(c);
 	const out = cols.slice();
-	const width = () => out.reduce((a, c) => a + (colWidth(c) || ITEM_MIN), 0);
+	const width = () => out.reduce((a, c) => a + (colWidth(c) || itemMin()), 0);
 	for (let i = out.length - 1; i >= 0 && width() > room; i--)
 		if (!fixed(out[i])) out.splice(i, 1);
 	return out;
@@ -362,7 +365,7 @@ function list(el, key, data, allCols, opts = {}) {
 	const rows = sorted.slice(st.page * size, st.page * size + size);
 	const widths = cols.map(colWidth);
 	const colgroup = `<colgroup>${widths.map(w => `<col${w ? ` style="width:${w}px"` : ""}>`).join("")}</colgroup>`;
-	const minWidth = widths.reduce((a, w) => a + (w || ITEM_MIN), 0);
+	const minWidth = widths.reduce((a, w) => a + (w || itemMin()), 0);
 	const head = cols.map(c => {
 		const d = COLS[c];
 		const cls = [d.cls === "r" ? "r" : "", c === st.sort ? "sorted" : "", c === st.sort && st.dir > 0 ? "asc" : ""].join(" ");
@@ -468,6 +471,7 @@ async function browse(el, params) {
 			<div class="f"><span>Price (gold)</span><div class="range"><input name="pmin" type="number" min="0" step="any" value="${esc(f.pmin)}"> - <input name="pmax" type="number" min="0" step="any" value="${esc(f.pmax)}"></div></div>
 			<div class="f"><label class="chk"><input name="now" type="checkbox" ${f.now ? "checked" : ""}> On the AH now</label></div>
 			<div class="f"><button type="button" class="btn" id="reset">Reset</button></div>
+			<button type="button" class="btn more-filters">More filters</button>
 			<div class="stat-filters" id="stats"></div>
 		</form>
 		<div class="browse">
@@ -611,6 +615,7 @@ async function topSellers(el, params) {
 			<div class="f"><span>Rarity</span><select name="qmin"><option value="">All</option>${QUALITY.slice(0, 6).map((n, i) => `<option value="${i}" class="q${i}" ${f.qmin === String(i) ? "selected" : ""}>${n}${i < 5 ? " +" : ""}</option>`).join("")}</select></div>
 			<div class="f"><label class="chk"><input name="all" type="checkbox" ${f.all ? "checked" : ""}> Include items with no sales</label></div>
 			<div class="f"><button type="button" class="btn" id="reset">Reset</button></div>
+			<button type="button" class="btn more-filters">More filters</button>
 		</form>
 		<div class="browse">
 			<div class="cats box" id="cats">${cats}</div>
@@ -1199,7 +1204,7 @@ async function disenchant(el, params, arg, token) {
 	const mats = S.de.materials.map(id => D.byId.get(id) || { id, ...itemMeta(id), cur: null });
 	el.innerHTML = `<h2>Disenchanting</h2>
 		<p class="note" style="margin-bottom:12px">Uncommon, rare and epic armor and weapons on the auction house that are worth more disenchanted than their buyout. Values use the Classic Era disenchant tables and current material prices.</p>
-		<div class="grid2" style="grid-template-columns:minmax(0, 3fr) minmax(0, 2fr)">
+		<div class="grid2 de-grid">
 			<div class="box"><h3>Opportunities</h3><div class="toolbar"></div><div id="res"></div></div>
 			<div class="stack">
 				<div class="box"><h3>Enchanting Materials</h3><div id="mats"></div></div>
@@ -1571,6 +1576,14 @@ document.addEventListener("click", e => {
 	if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(() => done(true), fallback);
 	else fallback();
 }, true);
+
+// Phones: the filters other than the name fold away behind "More filters"
+document.addEventListener("click", e => {
+	const b = e.target.closest(".more-filters");
+	if (!b) return;
+	const open = b.closest(".filters").classList.toggle("open");
+	b.textContent = open ? "Fewer filters" : "More filters";
+});
 
 if (matchMedia("(hover: hover)").matches) {
 	document.addEventListener("mouseover", e => {
