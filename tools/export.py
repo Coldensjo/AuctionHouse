@@ -337,18 +337,20 @@ class Realm:
 		"""Forgets everything older than `days` (daily history, estimated sales), for "history_days"."""
 		today = max((e["md"] for e in self.items.values()), default=0)
 		cut = today - days
+		own = self.daily.get("own_until", 0) # days before this came from your own scans (import_history.py): kept
+		keep = lambda d: int(d) > cut or int(d) < own
 		for table in (self.items, self.suffixes):
 			for key in list(table):
 				e = table[key]
-				e["d"] = {d: v for d, v in e["d"].items() if int(d) > cut}
+				e["d"] = {d: v for d, v in e["d"].items() if keep(d)}
 				if not e["d"]:
 					del table[key]
 		S = self.store.sales
 		for k in ("days", "cover"):
-			S[k] = {d: v for d, v in S[k].items() if int(d) > cut}
-		S["pairs"] = {k: v for k, v in S["pairs"].items() if scan_day(v[2]) > cut}
+			S[k] = {d: v for d, v in S[k].items() if keep(d)}
+		S["pairs"] = {k: v for k, v in S["pairs"].items() if keep(scan_day(v[2]))}
 		for seller in list(S["sellers"]):
-			S["sellers"][seller] = {d: v for d, v in S["sellers"][seller].items() if int(d) > cut}
+			S["sellers"][seller] = {d: v for d, v in S["sellers"][seller].items() if keep(d)}
 			if not S["sellers"][seller]:
 				del S["sellers"][seller]
 		self.store.dirty = True
