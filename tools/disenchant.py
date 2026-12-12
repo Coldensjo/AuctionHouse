@@ -67,8 +67,8 @@ EPIC = [
 	[1, 45, (100, 2, 4, SMALL_RADIANT)],
 	[46, 50, (100, 2, 4, LARGE_RADIANT)],
 	[51, 55, (100, 2, 4, SMALL_BRILLIANT)],
-	[56, 60, (100, 1, 1, NEXUS_CRYSTAL)],
-	[61, 999, (100, 1, 2, NEXUS_CRYSTAL)],
+	# Classic Era epics of any item level from 56 give exactly one Nexus Crystal (the 1-2 for 61+ is a later expansion's table).
+	[56, 999, (100, 1, 1, NEXUS_CRYSTAL)],
 ]
 ERA = {
 	ARMOR: {2: _uncommon(False), 3: RARE, 4: EPIC},
